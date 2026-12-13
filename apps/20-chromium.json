@@ -1,0 +1,243 @@
+{
+  "name": "Chromium browser",
+  "match": {
+    "tag": [
+      "chromium-based-browser"
+    ],
+    "class": [
+      "^(google-chrome|chromium|brave-browser|vivaldi-stable|microsoft-edge|thorium-browser)$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "New Tab",
+          "keys": "Ctrl+T"
+        },
+        {
+          "label": "New Window",
+          "keys": "Ctrl+N"
+        },
+        {
+          "label": "New Incognito Window",
+          "keys": "Ctrl+Shift+N"
+        },
+        {
+          "label": "Reopen Closed Tab",
+          "keys": "Ctrl+Shift+T"
+        },
+        "-",
+        {
+          "label": "Open File…",
+          "keys": "Ctrl+O"
+        },
+        {
+          "label": "Open Location…",
+          "keys": "Ctrl+L"
+        },
+        "-",
+        {
+          "label": "Save Page As…",
+          "keys": "Ctrl+S"
+        },
+        {
+          "label": "Print…",
+          "keys": "Ctrl+P"
+        },
+        "-",
+        {
+          "label": "Close Tab",
+          "keys": "Ctrl+W"
+        },
+        {
+          "label": "Close Window",
+          "keys": "Ctrl+Shift+W"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "mode": "append",
+      "items": [
+        {
+          "label": "Find…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Find Next",
+          "keys": "Ctrl+G"
+        },
+        {
+          "label": "Find Previous",
+          "keys": "Ctrl+Shift+G"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Reload",
+          "keys": "Ctrl+R"
+        },
+        {
+          "label": "Hard Reload",
+          "keys": "Ctrl+Shift+R"
+        },
+        "-",
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Full Screen",
+          "keys": "F11"
+        },
+        "-",
+        {
+          "label": "Developer",
+          "items": [
+            {
+              "label": "Developer Tools",
+              "keys": "Ctrl+Shift+I"
+            },
+            {
+              "label": "JavaScript Console",
+              "keys": "Ctrl+Shift+J"
+            },
+            {
+              "label": "Inspect Element",
+              "keys": "Ctrl+Shift+C"
+            },
+            {
+              "label": "View Source",
+              "keys": "Ctrl+U"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "History",
+      "items": [
+        {
+          "label": "Back",
+          "keys": "Alt+Left"
+        },
+        {
+          "label": "Forward",
+          "keys": "Alt+Right"
+        },
+        {
+          "label": "Home",
+          "keys": "Alt+Home"
+        },
+        "-",
+        {
+          "label": "Show Full History",
+          "keys": "Ctrl+H"
+        },
+        {
+          "label": "Downloads",
+          "keys": "Ctrl+J"
+        },
+        {
+          "label": "Clear Browsing Data…",
+          "keys": "Ctrl+Shift+Delete"
+        }
+      ]
+    },
+    {
+      "label": "Bookmarks",
+      "items": [
+        {
+          "label": "Bookmark This Tab…",
+          "keys": "Ctrl+D"
+        },
+        {
+          "label": "Bookmark All Tabs…",
+          "keys": "Ctrl+Shift+D"
+        },
+        "-",
+        {
+          "label": "Show Bookmarks Bar",
+          "keys": "Ctrl+Shift+B"
+        },
+        {
+          "label": "Bookmark Manager",
+          "keys": "Ctrl+Shift+O"
+        }
+      ]
+    },
+    {
+      "label": "Tab",
+      "items": [
+        {
+          "label": "Next Tab",
+          "keys": "Ctrl+Tab"
+        },
+        {
+          "label": "Previous Tab",
+          "keys": "Ctrl+Shift+Tab"
+        },
+        {
+          "label": "Search Tabs…",
+          "keys": "Ctrl+Shift+A"
+        },
+        "-",
+        {
+          "label": "Go to Tab",
+          "items": [
+            {
+              "label": "Tab 1",
+              "keys": "Ctrl+1"
+            },
+            {
+              "label": "Tab 2",
+              "keys": "Ctrl+2"
+            },
+            {
+              "label": "Tab 3",
+              "keys": "Ctrl+3"
+            },
+            {
+              "label": "Tab 4",
+              "keys": "Ctrl+4"
+            },
+            {
+              "label": "Tab 5",
+              "keys": "Ctrl+5"
+            },
+            {
+              "label": "Tab 6",
+              "keys": "Ctrl+6"
+            },
+            {
+              "label": "Tab 7",
+              "keys": "Ctrl+7"
+            },
+            {
+              "label": "Tab 8",
+              "keys": "Ctrl+8"
+            },
+            {
+              "label": "Last Tab",
+              "keys": "Ctrl+9"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

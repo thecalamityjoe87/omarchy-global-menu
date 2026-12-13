@@ -1,0 +1,100 @@
+{
+  "name": "Obsidian",
+  "match": {
+    "class": [
+      "^obsidian$"
+    ]
+  },
+  "appMenu": [
+    {
+      "label": "Settings…",
+      "keys": "Ctrl+,"
+    }
+  ],
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "New Note",
+          "keys": "Ctrl+N"
+        },
+        {
+          "label": "Quick Switcher…",
+          "keys": "Ctrl+O"
+        },
+        "-",
+        {
+          "label": "Close Tab",
+          "keys": "Ctrl+W"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "mode": "append",
+      "items": [
+        {
+          "label": "Find…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Replace…",
+          "keys": "Ctrl+H"
+        },
+        {
+          "label": "Search Vault…",
+          "keys": "Ctrl+Shift+F"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Command Palette…",
+          "keys": "Ctrl+P"
+        },
+        {
+          "label": "Toggle Reading View",
+          "keys": "Ctrl+E"
+        },
+        {
+          "label": "Graph View",
+          "keys": "Ctrl+G"
+        },
+        "-",
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Developer Tools",
+          "keys": "Ctrl+Shift+I"
+        }
+      ]
+    },
+    {
+      "label": "Go",
+      "items": [
+        {
+          "label": "Back",
+          "keys": "Ctrl+Alt+Left"
+        },
+        {
+          "label": "Forward",
+          "keys": "Ctrl+Alt+Right"
+        }
+      ]
+    }
+  ]
+}

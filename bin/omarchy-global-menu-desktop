@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Actions for the bar's Desktop menu, shown when no window is focused: the
+# desktop is treated as a Files (Folio) window open on ~/Desktop.
+#
+# Usage:
+#   omarchy-global-menu-desktop new-folder
+#   omarchy-global-menu-desktop new-file
+#   omarchy-global-menu-desktop paste
+#   omarchy-global-menu-desktop open [dir]       open a folder in the file manager
+#   omarchy-global-menu-desktop terminal         a terminal in ~/Desktop
+#   omarchy-global-menu-desktop icons <key> <value>
+#       change a Desktop Icons plugin setting (io.github.linuts.desktop-icons)
+set -u
+
+desktop="$HOME/Desktop"
+mkdir -p "$desktop"
+
+# "Name", or "Name 2", "Name 3"... when that's taken. Extension kept last.
+unique() {
+  local dir=$1 name=$2 stem ext="" n=2 candidate
+  stem=$name
+  if [[ $name == *.* && $name != .* ]]; then
+    stem=${name%.*}
+    ext=.${name##*.}
+  fi
+  candidate=$name
+  while [[ -e $dir/$candidate || -L $dir/$candidate ]]; do
+    candidate="$stem $n$ext"
+    n=$((n + 1))
+  done
+  printf '%s\n' "$candidate"
+}
+
+urldecode() {
+  local s=${1//+/%2B}
+  printf '%b' "${s//%/\\x}"
+}
+
+case "${1-}" in
+  new-folder)
+    mkdir -- "$desktop/$(unique "$desktop" "New Folder")"
+    ;;
+  new-file)
+    : >"$desktop/$(unique "$desktop" "Untitled.txt")"
+    ;;
+  paste)
+    # Nautilus, Thunar and Nemo put copied files on the clipboard as
+    # x-special/gnome-copied-files ("copy" or "cut", then file:// URIs).
+    # Folio and the desktop icons put a plain text/uri-list there: a copy,
+    # unless the desktop icons' Cut recorded that same list as a cut.
+    op=copy
+    cutfile="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/desktop-icons/cut"
+    if data=$(wl-paste --no-newline --type x-special/gnome-copied-files 2>/dev/null) && [[ -n $data ]]; then
+      op=$(head -n1 <<<"$data")
+      data=$(tail -n +2 <<<"$data")
+    elif ! data=$(wl-paste --no-newline --type text/uri-list 2>/dev/null) || [[ -z $data ]]; then
+      notify-send -a Desktop "Nothing to paste" "Copy files in Files first." 2>/dev/null
+      exit 0
+    elif [[ -f $cutfile ]] && [[ $(tr -d '\r' <"$cutfile" | sed '/^$/d') == $(tr -d '\r' <<<"$data" | sed '/^$/d') ]]; then
+      op=cut
+      rm -f -- "$cutfile"
+    fi
+    while IFS= read -r uri; do
+      uri=${uri%$'\r'}
+      [[ $uri == file://* ]] || continue
+      src=$(urldecode "${uri#file://}")
+      src=${src#localhost}
+      [[ -e $src ]] || continue
+      [[ $(dirname -- "$src") -ef $desktop && $op == cut ]] && continue
+      dest="$desktop/$(unique "$desktop" "$(basename -- "$src")")"
+      if [[ $op == cut ]]; then
+        mv -- "$src" "$dest"
+      else
+        cp -a -- "$src" "$dest"
+      fi
+    done <<<"$data"
+    ;;
+  open)
+    exec gio open "${2:-$desktop}"
+    ;;
+  terminal)
+    cd "$desktop" && exec xdg-terminal-exec --dir="$desktop"
+    ;;
+  icons)
+    key=${2-}
+    value=${3-}
+    cfg="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/desktop-icons/config.json"
+    [[ -n $key && -f $cfg ]] || exit 0
+    # Strings stay strings; true/false become booleans.
+    case $value in
+      true | false) arg=(--argjson v "$value") ;;
+      *) arg=(--arg v "$value") ;;
+    esac
+    tmp=$(mktemp "$cfg.XXXXXX") || exit 1
+    if jq --arg k "$key" "${arg[@]}" '.[$k] = $v' "$cfg" >"$tmp"; then
+      mv -f -- "$tmp" "$cfg"
+    else
+      rm -f -- "$tmp"
+    fi
+    ;;
+  *)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac

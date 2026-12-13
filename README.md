@@ -1,10 +1,13 @@
-# primo.global-menu
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/A3D729DKXZ)
+# Global menu
 
 A macOS-style application menu bar for Omarchy. The bar shows the focused
 window's own menu (File / Edit / View / …) and lets you trigger its items
-with the mouse.
+with the mouse. With no window focused it shows a **Desktop** menu that works
+like Files open on `~/Desktop`, and the white Omarchy logo opens the Omarchy
+menu.
+
+Forked from [primo.global-menu](https://github.com/PrimoGameStudio/primo.global-menu)
+by PrimoGameStudio, and released under the same MIT license.
 
 ![screenshot](screenshot.jpg)
 
@@ -14,6 +17,7 @@ with the mouse.
 BarWidget.qml        bar slot: renders the menu strip, owns the open popup
 MenuList.qml         one vertical menu; self-nesting for submenus
 GlobalMenuData.qml   watches the bridge snapshot (active.json)
+apps/*.json          app profiles: menus for apps that export none
 bin/omarchy-global-menu-bridge
                      the daemon: extracts the focused app's menu and
                      publishes it as JSON
@@ -26,12 +30,16 @@ widget `FileView`-watches that file and renders whatever it contains.
 
 ## Installation
 
+```bash
+omarchy plugin add https://github.com/thecalamityjoe87/global-menu.git --enable
+```
+
 The daemon has to run for the widget to show anything:
 
 ```bash
-ln -sfn ~/.config/omarchy/plugins/primo.global-menu/systemd/omarchy-global-menu.service \
+ln -sfn ~/.config/omarchy/plugins/thecalamityjoe87.global-menu/systemd/omarchy-global-menu.service \
         ~/.config/systemd/user/omarchy-global-menu.service
-ln -sfn ~/.config/omarchy/plugins/primo.global-menu/bin/omarchy-global-menu-bridge \
+ln -sfn ~/.config/omarchy/plugins/thecalamityjoe87.global-menu/bin/omarchy-global-menu-bridge \
         ~/.local/bin/omarchy-global-menu-bridge
 systemctl --user daemon-reload
 systemctl --user enable --now omarchy-global-menu.service
@@ -59,6 +67,82 @@ A `dbusmenu` root is only accepted as a menubar when most of its entries are
 submenus. Some apps export a flat menu at `/MenuBar` — OBS publishes its tray
 menu there — and rendering that as a menubar would show `Hide`, `Start
 Streaming` and `Exit` as if they were File and Edit.
+
+## App profiles
+
+Apps that export no menu — browsers, web apps, terminals, GTK4 and Electron
+apps — would otherwise all get the same generic `desktop-fallback` menu. An
+*app profile* gives such an app its own menus. Most items send one of the app's
+keyboard shortcuts to the window the menu belongs to, so **History › Back** in
+Chrome sends `Alt+Left` to that Chrome window. This works even though the bar
+has focus, because Hyprland sends the keys to that window directly.
+
+Built-in profiles live in `apps/`:
+
+| file | apps | adds |
+| ---- | ---- | ---- |
+| `10-chromium-webapp.json` | Omarchy web apps (`chrome-<site>__…`) | Print, Find, Reload, Zoom, Back/Forward |
+| `20-chromium.json` | Chrome, Chromium, Brave, Edge, Vivaldi | File, Find, View + Developer, History, Bookmarks, Tab |
+| `20-firefox.json` | Firefox, LibreWolf, Zen, Floorp | the same, with Firefox's shortcuts |
+| `30-foot.json` | foot (and the Omarchy agent window) | Copy/Paste, scrollback search, URL mode, zoom, Shell |
+| `35-kitty.json`, `35-alacritty.json` | kitty, Alacritty | their own copy/paste, search and zoom keys |
+| `39-terminal.json` | any window tagged `terminal` | Copy/Paste, zoom, Shell |
+| `40-papers.json`, `40-pinta.json`, `40-mpv.json`, `40-obsidian.json` | those apps | their main commands |
+
+Apps with no profile still get a working generic **Edit** menu (Undo, Redo,
+Cut, Copy, Paste, Select All), sent as the usual `Ctrl` shortcuts, or as
+`Ctrl+Shift+C/V` for terminals.
+
+Profiles only change the fallback menu. Apps whose real menu is extracted
+keep it, unless the profile sets `"skipExtraction": true`.
+
+### Writing a profile
+
+Put a JSON file in `~/.config/omarchy/global-menu/apps/`. User profiles are
+tried before the built-in ones, each set in filename order, and the first match
+wins. A user file with the same name as a built-in one replaces it. Edits apply
+the next time the window is focused, without restarting the daemon.
+
+```json
+{
+  "name": "Discord",
+  "match": { "class": "^chrome-discord\\.com__" },
+  "hide": ["Help"],
+  "appMenu": [ { "label": "Settings…", "keys": "Ctrl+," } ],
+  "menus": [
+    { "label": "Go", "items": [
+      { "label": "Quick Switcher…", "keys": "Ctrl+K" },
+      "-",
+      { "label": "Previous Channel", "keys": "Alt+Up" },
+      { "label": "Next Channel", "keys": "Alt+Down" }
+    ]},
+    { "label": "Edit", "mode": "append", "items": [
+      { "label": "Mark Server Read", "keys": "Shift+Escape" }
+    ]}
+  ]
+}
+```
+
+- `match` takes `class` (regexes, case-insensitive, tested against the class
+  and initial class), `tag` (Hyprland window tags, such as `terminal`) and
+  optionally `title` (regexes that must also match). Each can be a string or a
+  list.
+- A menu whose label matches a generic one (`File`, `Edit`, `View`, `Window`,
+  `Help`) replaces it, or adds to it with `"mode": "append"` or `"prepend"`.
+  Other menus go before `Window`. `hide` drops generic menus.
+- An item has a `label` and one of:
+  - `keys`: a shortcut such as `Ctrl+Shift+T`, `Alt+Left`, `Ctrl+=`, `F11`,
+    `Space` or `PgUp`. Any xkb keysym name works as the key. Write shifted
+    characters as their unshifted key plus `Shift` (`Shift+,` for `<`).
+  - `exec`: a shell command.
+  - `hypr`: a Hyprland Lua dispatcher expression.
+
+  In `exec` and `hypr`, `{address}` is replaced with the window's address.
+  Add `items` instead to make a submenu, and `shortcut` to override the hint
+  shown on the right. `"-"` is a separator.
+- `appMenu` items go into the app-name menu, after the `.desktop` actions.
+
+The snapshot in `active.json` names the profile it used under `"profile"`.
 
 ## The AppMenu.Registrar
 
@@ -162,6 +246,14 @@ be enabled with:
 
 `0` (the default) leaves refresh purely event-driven.
 
+## Overflow
+
+The strip stops short of the bar's center sections (the clock), leaving room
+for any widgets after it in the left section. Menus that don't fit move into a
+trailing `»` menu, where each one opens as a submenu. The room is checked again
+whenever the menu changes and once a second, so the strip follows the clock
+and other center widgets as their width changes.
+
 ## Shortcut hints
 
 When a menu item carries a keyboard accelerator, the bar shows it dimmed in a
@@ -191,7 +283,7 @@ entry (alongside `tintMonochromeIcons`):
 
 ```json
 // ~/.config/omarchy/shell.json — under bar.layout.<section>
-{ "id": "primo.global-menu", "showShortcuts": false }
+{ "id": "thecalamityjoe87.global-menu", "showShortcuts": false }
 ```
 
 ## Icon tinting
@@ -201,7 +293,7 @@ off by default; enable it in the widget's `shell.json` entry:
 
 ```json
 // ~/.config/omarchy/shell.json — under bar.layout.<section>
-{ "id": "primo.global-menu", "tintMonochromeIcons": true }
+{ "id": "thecalamityjoe87.global-menu", "tintMonochromeIcons": true }
 ```
 
 The bar's app icon is tinted per pixel: desaturated (white/grey) parts follow
@@ -263,8 +355,9 @@ omarchy-global-menu-bridge activate --action-json '{"kind":"exec","command":"tru
 
 - Apps that were already running when accessibility was enabled keep an empty
   accessible tree until they are restarted.
-- Applications without a menu bar of their own (terminals, browsers) always
-  show the `desktop-fallback` menu.
+- Applications without a menu bar of their own (terminals, browsers) show
+  the `desktop-fallback` menu, shaped by their app profile if one matches.
+  Profile items are shortcuts, so they have no checkmarks or live state.
 - GTK4/libadwaita apps (Nautilus, Papers, Pinta) have no menubar at all, only
   a hamburger popover. They show `desktop-fallback`; harvesting the popover
   would present an application menu as if it were File/Edit/View.

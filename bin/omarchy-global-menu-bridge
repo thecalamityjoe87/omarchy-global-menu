@@ -3,7 +3,7 @@
 
 Tracks the focused Hyprland window and publishes a JSON snapshot of its menu
 to ~/.local/state/omarchy/global-menu/active.json, where the
-primo.global-menu bar widget FileView-watches it.
+thecalamityjoe87.global-menu bar widget FileView-watches it.
 
 The menu is extracted from the app itself, in this order: org.gtk.Menus
 (GTK3), com.canonical.dbusmenu (KDE/Electron), the accessibility tree
@@ -26,6 +26,7 @@ import configparser
 import hashlib
 import json
 import os
+import re
 import select
 import shlex
 import socket
@@ -44,7 +45,7 @@ MENU_CONFIG_FILE = Path(
 ) / "omarchy" / "global-menu.json"
 
 _MENU_CONFIG_DEFAULTS = {
-    "name": "Omarchy",
+    "name": "Desktop",
     "icon": "omarchy",
     "harvestMenus": False,
     "pollIntervalSec": 0.0,
@@ -488,6 +489,202 @@ def normalize_shortcut(raw):
         key = "F" + key[1:]
     ordered = [m for m in _ACCEL_MODIFIER_ORDER if m in modifiers]
     return "+".join(ordered + [key])
+
+
+# ---------------------------------------------------------------------------
+# App profiles: app-specific menus for apps that export none
+#
+# Terminals, browsers, web apps and GTK4/Electron apps have no menubar the
+# cascade above can read, so they used to get the same generic menu. A
+# profile gives such an app its own File/Edit/View/... menus, built from the
+# app's keyboard shortcuts: an item with "keys" sends that shortcut to the
+# window it was opened for (Hyprland send_key_state with a window target), so
+# it works even though the bar, not the app, has focus.
+#
+# Profiles are JSON files. User profiles in ~/.config/omarchy/global-menu/apps/
+# are tried before the built-in ones in <plugin>/apps/, each set in filename
+# order, and the first profile that matches wins. A user file with the same
+# name as a built-in one replaces it. See README.md for the format.
+# ---------------------------------------------------------------------------
+
+BUILTIN_PROFILE_DIR = Path(__file__).resolve().parent.parent / "apps"
+USER_PROFILE_DIR = Path(
+    os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
+) / "omarchy" / "global-menu" / "apps"
+
+_profile_cache = {"signature": None, "profiles": []}
+
+# Display names for xkb keysyms used in profile "keys" specs, and the keysym
+# each single printable character stands for.
+_KEYSYM_FOR_CHAR = {
+    "=": "equal", "-": "minus", "+": "plus", ",": "comma", ".": "period",
+    "/": "slash", "\\": "backslash", ";": "semicolon", "'": "apostrophe",
+    "[": "bracketleft", "]": "bracketright", "`": "grave", "#": "numbersign",
+    " ": "space",
+}
+_KEY_ALIASES = {
+    "space": "space", "enter": "Return", "return": "Return", "esc": "Escape",
+    "escape": "Escape", "tab": "Tab", "backspace": "BackSpace",
+    "delete": "Delete", "del": "Delete", "insert": "Insert", "ins": "Insert",
+    "home": "Home", "end": "End", "pgup": "Prior", "pageup": "Prior",
+    "page_up": "Prior", "prior": "Prior", "pgdn": "Next", "pagedown": "Next",
+    "page_down": "Next", "next": "Next", "left": "Left", "right": "Right",
+    "up": "Up", "down": "Down",
+}
+_KEY_DISPLAY = {
+    "equal": "=", "minus": "-", "plus": "+", "comma": ",", "period": ".",
+    "slash": "/", "backslash": "\\", "semicolon": ";", "apostrophe": "'",
+    "bracketleft": "[", "bracketright": "]", "grave": "`", "numbersign": "#",
+    "space": "Space", "Return": "Enter", "Escape": "Esc", "BackSpace": "Backspace",
+    "Prior": "PgUp", "Next": "PgDn", "Left": "←", "Right": "→", "Up": "↑",
+    "Down": "↓",
+}
+_KEY_MODIFIERS = {
+    "ctrl": "CTRL", "control": "CTRL", "primary": "CTRL", "shift": "SHIFT",
+    "alt": "ALT", "super": "SUPER", "meta": "SUPER", "win": "SUPER",
+}
+
+
+def parse_key_spec(spec):
+    """'Ctrl+Shift+T' -> ('CTRL SHIFT', 'T', 'Ctrl+Shift+T').
+
+    The last '+'-separated token is the key, so 'Ctrl++' and 'Ctrl+=' work.
+    Keys may be a single character, an alias from _KEY_ALIASES (PgUp, Left,
+    Enter, ...), F1-F24, or any xkb keysym name. Returns None for an unusable
+    spec. The display string uses the same Ctrl+Alt+Shift+Super order as the
+    shortcut hints of extracted menus.
+    """
+    if not isinstance(spec, str) or not spec.strip():
+        return None
+    text = spec.strip()
+    if text.endswith("++"):
+        head, key = text[:-2], "+"
+    elif text == "+":
+        head, key = "", "+"
+    else:
+        head, _, key = text.rpartition("+")
+    mods = []
+    for token in (t.strip() for t in head.split("+") if head):
+        if not token:
+            continue
+        mod = _KEY_MODIFIERS.get(token.lower())
+        if mod is None:
+            return None
+        if mod not in mods:
+            mods.append(mod)
+    key = key.strip() if key != " " else " "
+    if not key:
+        return None
+    if len(key) == 1:
+        keysym = _KEYSYM_FOR_CHAR.get(key, key.upper() if key.isalpha() else key)
+    elif key.lower() in _KEY_ALIASES:
+        keysym = _KEY_ALIASES[key.lower()]
+    elif key[0] in "fF" and key[1:].isdigit():
+        keysym = "F" + key[1:]
+    else:
+        keysym = key
+    order = ["CTRL", "ALT", "SHIFT", "SUPER"]
+    mods = [m for m in order if m in mods]
+    shown = [m.capitalize() for m in mods]
+    display = "+".join(shown + [_KEY_DISPLAY.get(keysym, keysym)])
+    return " ".join(mods), keysym, display
+
+
+def _profile_files():
+    files = {}
+    for directory in (BUILTIN_PROFILE_DIR, USER_PROFILE_DIR):
+        try:
+            for path in directory.glob("*.json"):
+                files[path.name] = path  # user dir is read last: same name replaces
+        except OSError:
+            continue
+    user = sorted(p for p in files.values() if p.parent == USER_PROFILE_DIR)
+    builtin = sorted(p for p in files.values() if p.parent != USER_PROFILE_DIR)
+    return user + builtin
+
+
+def load_app_profiles():
+    """All valid profiles, user ones first. Re-read when any file changes."""
+    files = _profile_files()
+    signature = []
+    for path in files:
+        try:
+            signature.append((str(path), path.stat().st_mtime))
+        except OSError:
+            pass
+    signature = tuple(signature)
+    if signature == _profile_cache["signature"]:
+        return _profile_cache["profiles"]
+    profiles = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            log(f"app profile {path}: {exc}")
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("menus", []), list):
+            log(f"app profile {path}: expected an object with a 'menus' list")
+            continue
+        match = data.get("match") or {}
+        patterns = []
+        for value in _as_list(match.get("class")):
+            try:
+                patterns.append(re.compile(str(value), re.IGNORECASE))
+            except re.error as exc:
+                log(f"app profile {path}: bad class pattern {value!r}: {exc}")
+        title_patterns = []
+        for value in _as_list(match.get("title")):
+            try:
+                title_patterns.append(re.compile(str(value), re.IGNORECASE))
+            except re.error as exc:
+                log(f"app profile {path}: bad title pattern {value!r}: {exc}")
+        tags = {str(t).rstrip("*") for t in _as_list(match.get("tag"))}
+        if not patterns and not tags:
+            log(f"app profile {path}: matches nothing (needs match.class or match.tag)")
+            continue
+        profiles.append({
+            "file": str(path),
+            "name": str(data.get("name") or path.stem),
+            "classes": patterns,
+            "titles": title_patterns,
+            "tags": tags,
+            "menus": data.get("menus") or [],
+            "hide": {str(h).lower() for h in _as_list(data.get("hide"))},
+            "appMenu": data.get("appMenu") if isinstance(data.get("appMenu"), list) else [],
+            "skipExtraction": data.get("skipExtraction") is True,
+        })
+    _profile_cache["signature"] = signature
+    _profile_cache["profiles"] = profiles
+    return profiles
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def window_tags(win):
+    return {str(t).rstrip("*") for t in (win.get("tags") or [])}
+
+
+def match_app_profile(win):
+    """First profile whose class pattern or tag matches the window.
+
+    A profile with title patterns additionally requires one of them to match
+    the window title.
+    """
+    classes = [c for c in (win.get("class"), win.get("initialClass")) if c]
+    tags = window_tags(win)
+    title = win.get("title") or ""
+    for profile in load_app_profiles():
+        hit = any(p.search(c) for p in profile["classes"] for c in classes)
+        hit = hit or bool(profile["tags"] & tags)
+        if hit and profile["titles"]:
+            hit = any(p.search(title) for p in profile["titles"])
+        if hit:
+            return profile
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2094,6 +2291,8 @@ class SnapshotBuilder:
         self.app_name = (self.desktop or {}).get("name") or self.app_id or "Desktop"
         self.icon = (self.desktop or {}).get("icon") or ""
         self.app_exec = clean_exec((self.desktop or {}).get("exec") or "")
+        self.tags = window_tags(win)
+        self.profile = match_app_profile(win) if self.app_id else None
 
     def nid(self, prefix):
         self.counter += 1
@@ -2122,6 +2321,57 @@ class SnapshotBuilder:
     def exec_cmd(self, command):
         return {"kind": "exec", "command": command}
 
+    def keys(self, spec):
+        """Action that sends a shortcut to this window; (action, hint)."""
+        parsed = parse_key_spec(spec)
+        if not parsed:
+            return None, ""
+        mods, key, display = parsed
+        return {"kind": "keys", "mods": mods, "key": key, "window": self.address}, display
+
+    def key_item(self, prefix, label, spec, icon=""):
+        action, hint = self.keys(spec)
+        return self.item(prefix, label, action, enabled=action is not None, icon=icon, shortcut=hint)
+
+    def is_terminal(self):
+        return "terminal" in self.tags
+
+    def profile_entries(self, prefix, entries):
+        """Menu items from a profile's item list (see README: App profiles)."""
+        items = []
+        for entry in entries if isinstance(entries, list) else []:
+            if entry == "-" or (isinstance(entry, dict) and entry.get("type") == "separator"):
+                if items and items[-1]["type"] != "separator":
+                    items.append(self.separator(prefix))
+                continue
+            if not isinstance(entry, dict):
+                continue
+            label = str(entry.get("label") or "").strip()
+            if not label:
+                continue
+            icon = str(entry.get("icon") or "")
+            if isinstance(entry.get("items"), list):
+                sub_id = self.nid(prefix)
+                items.append({
+                    "id": sub_id, "label": label, "type": "menu", "enabled": True,
+                    "icon": icon, "checkState": "none", "shortcut": "", "action": None,
+                    "items": self.profile_entries(sub_id, entry["items"]),
+                })
+                continue
+            action, hint = None, ""
+            if entry.get("keys"):
+                action, hint = self.keys(str(entry["keys"]))
+            elif entry.get("exec"):
+                action = self.exec_cmd(str(entry["exec"]).replace("{address}", self.address))
+            elif entry.get("hypr"):
+                action = self.hypr(str(entry["hypr"]).replace("{address}", self.address))
+            hint = str(entry.get("shortcut") or hint)
+            enabled = action is not None and entry.get("enabled", True) is not False
+            items.append(self.item(prefix, label, action, enabled=enabled, icon=icon, shortcut=hint))
+        while items and items[-1]["type"] == "separator":
+            items.pop()
+        return items
+
     def app_menu(self):
         prefix = "app"
         items = []
@@ -2129,6 +2379,10 @@ class SnapshotBuilder:
             items.append(self.item(prefix, f"Launch {self.app_name}", self.exec_cmd(self.app_exec)))
         for action in (self.desktop or {}).get("actions", []):
             items.append(self.item(prefix, action["name"], self.exec_cmd(clean_exec(action["exec"])), icon=action["icon"]))
+        if self.profile and self.profile["appMenu"]:
+            if items:
+                items.append(self.separator(prefix))
+            items.extend(self.profile_entries(prefix, self.profile["appMenu"]))
         if items:
             items.append(self.separator(prefix))
         items.append(self.item(prefix, "Close Window", self.hypr(f'hl.dsp.window.close({{ window = "address:{self.address}" }})')))
@@ -2146,9 +2400,27 @@ class SnapshotBuilder:
         return {"id": "file", "label": "File", "type": "menu", "items": items}
 
     def edit_menu(self):
+        """Standard editing shortcuts, sent to the window.
+
+        Terminals take Ctrl+C/Ctrl+V as input for the program running in them,
+        so the clipboard items use Ctrl+Shift there, as Omarchy's universal
+        clipboard bindings do (default/hypr/bindings/clipboard.lua).
+        """
+        prefix = "edit"
+        if self.is_terminal():
+            return {"id": "edit", "label": "Edit", "type": "menu", "items": [
+                self.key_item(prefix, "Copy", "Ctrl+Shift+C"),
+                self.key_item(prefix, "Paste", "Ctrl+Shift+V"),
+            ]}
         return {"id": "edit", "label": "Edit", "type": "menu", "items": [
-            self.item("edit", "Copy", None, enabled=False),
-            self.item("edit", "Paste", None, enabled=False),
+            self.key_item(prefix, "Undo", "Ctrl+Z"),
+            self.key_item(prefix, "Redo", "Ctrl+Shift+Z"),
+            self.separator(prefix),
+            self.key_item(prefix, "Cut", "Ctrl+X"),
+            self.key_item(prefix, "Copy", "Ctrl+C"),
+            self.key_item(prefix, "Paste", "Ctrl+V"),
+            self.separator(prefix),
+            self.key_item(prefix, "Select All", "Ctrl+A"),
         ]}
 
     def view_menu(self):
@@ -2178,25 +2450,136 @@ class SnapshotBuilder:
             self.item(prefix, "Launch Terminal", self.exec_cmd("xdg-terminal-exec")),
         ]}
 
+    def fallback_menubar(self):
+        """Generic menus, reshaped by the window's app profile if it has one.
+
+        A profile menu whose label matches a generic menu replaces it, or adds
+        to it with "mode": "append" / "prepend". Other profile menus are
+        inserted before Window, in profile order. "hide" drops generic menus.
+        """
+        generic = [self.file_menu(), self.edit_menu(), self.view_menu(), self.window_menu(), self.help_menu()]
+        profile = self.profile
+        if not profile:
+            return [self.app_menu()] + generic
+        hidden = profile["hide"]
+        menus = [m for m in generic if m["label"].lower() not in hidden]
+        for spec in profile["menus"]:
+            if not isinstance(spec, dict):
+                continue
+            label = str(spec.get("label") or "").strip()
+            if not label:
+                continue
+            existing = next((m for m in menus if m["label"].lower() == label.lower()), None)
+            menu_id = existing["id"] if existing else "p-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+            items = self.profile_entries(menu_id, spec.get("items"))
+            mode = str(spec.get("mode") or "replace").lower()
+            if existing:
+                if mode == "append" and items:
+                    existing["items"] = existing["items"] + [self.separator(menu_id)] + items
+                elif mode == "prepend" and items:
+                    existing["items"] = items + [self.separator(menu_id)] + existing["items"]
+                elif mode == "replace":
+                    existing["items"] = items
+                continue
+            menu = {"id": menu_id, "label": label, "type": "menu", "items": items}
+            anchor = next((i for i, m in enumerate(menus) if m["id"] in ("window", "help")), len(menus))
+            menus.insert(anchor, menu)
+        menus = [m for m in menus if m["items"]]
+        return [self.app_menu()] + menus
+
+    # The desktop (no window focused) is shown as a Files window open on
+    # ~/Desktop, the way macOS fills the bar with Finder: its menus act on the
+    # desktop folder through bin/omarchy-global-menu-desktop. The Omarchy
+    # menu itself opens from the logo in the bar.
+    DESKTOP_HELPER = Path(__file__).resolve().parent / "omarchy-global-menu-desktop"
+
+    def desktop_cmd(self, *args):
+        return self.exec_cmd(" ".join(shlex.quote(str(a)) for a in (self.DESKTOP_HELPER, *args)))
+
     def omarchy_menu(self):
-        """Default 'Omarchy' app menu shown when no app window is focused,
-        mirroring macOS where the Finder menu always fills the bar.
-        Label/icon come from ~/.config/omarchy/global-menu.json when set."""
+        """App menu for the desktop, labelled with the fallback name
+        ("Desktop" unless ~/.config/omarchy/global-menu.json says otherwise)."""
         cfg = load_menu_config()
         prefix = "omarchy"
         items = [
-            self.item(prefix, f"About {cfg['name']}", self.exec_cmd("omarchy-launch-about")),
+            self.item(prefix, "About Omarchy", self.exec_cmd("omarchy-launch-about")),
             self.separator(prefix),
-            self.item(prefix, "Launch Terminal", self.exec_cmd("xdg-terminal-exec")),
-            self.item(prefix, "Capture Screenshot", self.exec_cmd("omarchy-capture-screenshot")),
+            self.item(prefix, "Omarchy Menu", self.exec_cmd("omarchy-menu toggle")),
+            self.item(prefix, "Keybindings", self.exec_cmd(
+                "omarchy-shell shell summon omarchy.menu '{\"mode\":\"keybindings\"}'")),
             self.separator(prefix),
             self.item(prefix, "Lock Screen", self.exec_cmd("omarchy-system-lock")),
-            self.item(prefix, "Logout", self.exec_cmd("omarchy-system logout")),
-            self.separator(prefix),
-            self.item(prefix, "Reboot", self.exec_cmd("omarchy-system reboot")),
-            self.item(prefix, "Shutdown", self.exec_cmd("omarchy-system shutdown")),
         ]
         return {"id": prefix, "label": cfg["name"], "type": "menu", "items": items}
+
+    def desktop_file_menu(self):
+        prefix = "file"
+        return {"id": "file", "label": "File", "type": "menu", "items": [
+            self.item(prefix, "New Folder", self.desktop_cmd("new-folder")),
+            self.item(prefix, "New Text File", self.desktop_cmd("new-file")),
+            self.separator(prefix),
+            self.item(prefix, "Open Desktop in Files", self.desktop_cmd("open")),
+            self.item(prefix, "Open Terminal Here", self.desktop_cmd("terminal")),
+        ]}
+
+    def desktop_edit_menu(self):
+        prefix = "edit"
+        return {"id": "edit", "label": "Edit", "type": "menu", "items": [
+            self.item(prefix, "Paste", self.desktop_cmd("paste")),
+        ]}
+
+    def desktop_view_menu(self):
+        """Settings of the Desktop Icons plugin, when it is installed."""
+        prefix = "view"
+        icons = self.desktop_cmd
+        items = [
+            self.item(prefix, "Sort by Name", icons("icons", "sortBy", "name")),
+            self.item(prefix, "Sort by Kind", icons("icons", "sortBy", "type")),
+            self.item(prefix, "Sort by Size", icons("icons", "sortBy", "size")),
+            self.separator(prefix),
+            self.item(prefix, "Small Icons", icons("icons", "iconSize", "small")),
+            self.item(prefix, "Medium Icons", icons("icons", "iconSize", "medium")),
+            self.item(prefix, "Large Icons", icons("icons", "iconSize", "large")),
+            self.separator(prefix),
+            self.item(prefix, "Show Labels", icons("icons", "showLabels", "true")),
+            self.item(prefix, "Hide Labels", icons("icons", "showLabels", "false")),
+            self.separator(prefix),
+            self.item(prefix, "Open with Single Click", icons("icons", "openOn", "single")),
+            self.item(prefix, "Open with Double Click", icons("icons", "openOn", "double")),
+        ]
+        state = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state"))
+        if not (state / "omarchy" / "desktop-icons" / "config.json").is_file():
+            items = [self.item(prefix, "Desktop Icons not installed", None, enabled=False)]
+        return {"id": "view", "label": "View", "type": "menu", "items": items}
+
+    def desktop_go_menu(self):
+        prefix = "go"
+        home = Path.home()
+        data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local/share"))
+        places = [
+            ("Home", home),
+            ("Desktop", home / "Desktop"),
+            ("Documents", home / "Documents"),
+            ("Downloads", home / "Downloads"),
+            ("Pictures", home / "Pictures"),
+            ("Music", home / "Music"),
+            ("Videos", home / "Videos"),
+        ]
+        items = [self.item(prefix, label, self.desktop_cmd("open", path))
+                 for label, path in places if path.is_dir()]
+        items.append(self.separator(prefix))
+        # Folio shows its Trash view for the XDG trash folder, not trash:///.
+        items.append(self.item(prefix, "Trash", self.exec_cmd(
+            f"mkdir -p {shlex.quote(str(data / 'Trash/files'))} && "
+            f"gio open {shlex.quote(str(data / 'Trash/files'))}")))
+        return {"id": "go", "label": "Go", "type": "menu", "items": items}
+
+    def desktop_window_menu(self):
+        prefix = "window"
+        return {"id": "window", "label": "Window", "type": "menu", "items": [
+            self.item(prefix, "Next Workspace", self.hypr('hl.dsp.focus({ workspace = "e+1" })')),
+            self.item(prefix, "Previous Workspace", self.hypr('hl.dsp.focus({ workspace = "e-1" })')),
+        ]}
 
     def _build(self):
         base = {
@@ -2213,34 +2596,33 @@ class SnapshotBuilder:
                     "icon": cfg["icon"],
                     "title": "",
                     "source": "none",
-                    "menubar": [self.omarchy_menu()],
+                    "menubar": [
+                        self.omarchy_menu(),
+                        self.desktop_file_menu(),
+                        self.desktop_edit_menu(),
+                        self.desktop_view_menu(),
+                        self.desktop_go_menu(),
+                        self.desktop_window_menu(),
+                        self.help_menu(),
+                    ],
                 }
             )
             return base
 
         app_id_lower = self.app_id.lower()
+        if self.profile and self.profile.get("skipExtraction"):
+            base["source"] = "desktop-fallback"
+            base["menubar"] = self.fallback_menubar()
+            return base
+
         if "steam" in app_id_lower:
             base["source"] = "desktop-fallback"
-            base["menubar"] = [
-                self.app_menu(),
-                self.file_menu(),
-                self.edit_menu(),
-                self.view_menu(),
-                self.window_menu(),
-                self.help_menu(),
-            ]
+            base["menubar"] = self.fallback_menubar()
             return base
 
         if "firefox" in app_id_lower or "librewolf" in app_id_lower:
             base["source"] = "desktop-fallback"
-            base["menubar"] = [
-                self.app_menu(),
-                self.file_menu(),
-                self.edit_menu(),
-                self.view_menu(),
-                self.window_menu(),
-                self.help_menu(),
-            ]
+            base["menubar"] = self.fallback_menubar()
             return base
 
         if not check_negative_cache(self.pid, "org.gtk.Menus"):
@@ -2307,18 +2689,13 @@ class SnapshotBuilder:
                 return base
 
         base["source"] = "desktop-fallback"
-        base["menubar"] = [
-            self.app_menu(),
-            self.file_menu(),
-            self.edit_menu(),
-            self.view_menu(),
-            self.window_menu(),
-            self.help_menu(),
-        ]
+        base["menubar"] = self.fallback_menubar()
         return base
 
     def build(self):
         snapshot = self._build()
+        if snapshot.get("source") == "desktop-fallback" and self.profile:
+            snapshot["profile"] = self.profile["name"]
         ensure_app_separator(snapshot.get("menubar"), self)
         ensure_shortcut_fields(snapshot.get("menubar"))
         return snapshot
@@ -2508,6 +2885,8 @@ def execute_action(action):
             return False
         subprocess.Popen(["sh", "-c", command], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
+    if kind == "keys":
+        return _execute_keys_action(action)
     if kind == "gtk-action":
         return _execute_gtk_action(action)
     if kind == "dbusmenu-event":
@@ -2518,6 +2897,31 @@ def execute_action(action):
         return _execute_harvest_action(action)
     log(f"unknown action kind: {kind}")
     return False
+
+
+def _lua_str(value):
+    return json.dumps(str(value))  # a JSON string literal is a valid Lua one
+
+
+def _execute_keys_action(action):
+    """Press and release a shortcut in the window the menu belongs to.
+
+    Down and up are sent separately, as Omarchy's own clipboard bindings do,
+    because a single send_shortcut can leave the synthetic key stuck. The
+    window target delivers the keys even though the bar holds focus.
+    """
+    key = action.get("key") or ""
+    window = action.get("window") or ""
+    if not key or not window:
+        return False
+    target = _lua_str(f"address:{window}")
+    for state in ("down", "up"):
+        run_hyprctl(["dispatch",
+                     f"hl.dsp.send_key_state({{ mods = {_lua_str(action.get('mods') or '')}, "
+                     f"key = {_lua_str(key)}, state = \"{state}\", window = {target} }})"])
+        if state == "down":
+            time.sleep(0.05)
+    return True
 
 
 def _execute_harvest_action(action):

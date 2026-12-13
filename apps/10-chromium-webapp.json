@@ -1,0 +1,86 @@
+{
+  "name": "Web app (Chromium)",
+  "match": {
+    "class": [
+      "^(chrome|chromium|brave|msedge|vivaldi)-.+__"
+    ]
+  },
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "Print…",
+          "keys": "Ctrl+P"
+        },
+        "-",
+        {
+          "label": "Close Window",
+          "keys": "Ctrl+W"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "mode": "append",
+      "items": [
+        {
+          "label": "Find…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Find Next",
+          "keys": "Ctrl+G"
+        },
+        {
+          "label": "Find Previous",
+          "keys": "Ctrl+Shift+G"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Reload",
+          "keys": "Ctrl+R"
+        },
+        {
+          "label": "Hard Reload",
+          "keys": "Ctrl+Shift+R"
+        },
+        "-",
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Full Screen",
+          "keys": "F11"
+        }
+      ]
+    },
+    {
+      "label": "History",
+      "items": [
+        {
+          "label": "Back",
+          "keys": "Alt+Left"
+        },
+        {
+          "label": "Forward",
+          "keys": "Alt+Right"
+        }
+      ]
+    }
+  ]
+}

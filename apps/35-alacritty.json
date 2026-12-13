@@ -1,0 +1,84 @@
+{
+  "name": "Alacritty terminal",
+  "match": {
+    "class": [
+      "^alacritty$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Copy",
+          "keys": "Ctrl+Shift+C"
+        },
+        {
+          "label": "Paste",
+          "keys": "Ctrl+Shift+V"
+        },
+        "-",
+        {
+          "label": "Search Forward…",
+          "keys": "Ctrl+Shift+F"
+        },
+        {
+          "label": "Search Backward…",
+          "keys": "Ctrl+Shift+B"
+        },
+        {
+          "label": "Vi Mode",
+          "keys": "Ctrl+Shift+Space"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Scroll Up a Page",
+          "keys": "Shift+PgUp"
+        },
+        {
+          "label": "Scroll Down a Page",
+          "keys": "Shift+PgDn"
+        }
+      ]
+    },
+    {
+      "label": "Shell",
+      "items": [
+        {
+          "label": "Interrupt",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "End of Input",
+          "keys": "Ctrl+D"
+        },
+        {
+          "label": "Suspend",
+          "keys": "Ctrl+Z"
+        },
+        "-",
+        {
+          "label": "Clear Screen",
+          "keys": "Ctrl+L"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,227 @@
+{
+  "name": "Pinta",
+  "match": {
+    "class": [
+      "^com\\.github\\.PintaProject\\.Pinta$",
+      "^pinta$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "New…",
+          "keys": "Ctrl+N"
+        },
+        {
+          "label": "Open…",
+          "keys": "Ctrl+O"
+        },
+        "-",
+        {
+          "label": "Save",
+          "keys": "Ctrl+S"
+        },
+        {
+          "label": "Save As…",
+          "keys": "Ctrl+Shift+S"
+        },
+        "-",
+        {
+          "label": "Close",
+          "keys": "Ctrl+W"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Undo",
+          "keys": "Ctrl+Z"
+        },
+        {
+          "label": "Redo",
+          "keys": "Ctrl+Y"
+        },
+        "-",
+        {
+          "label": "Cut",
+          "keys": "Ctrl+X"
+        },
+        {
+          "label": "Copy",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "Copy Merged",
+          "keys": "Ctrl+Shift+C"
+        },
+        {
+          "label": "Paste",
+          "keys": "Ctrl+V"
+        },
+        {
+          "label": "Paste Into New Layer",
+          "keys": "Ctrl+Shift+V"
+        },
+        {
+          "label": "Paste Into New Image",
+          "keys": "Ctrl+Alt+V"
+        },
+        "-",
+        {
+          "label": "Select All",
+          "keys": "Ctrl+A"
+        },
+        {
+          "label": "Deselect All",
+          "keys": "Ctrl+Shift+A"
+        },
+        {
+          "label": "Invert Selection",
+          "keys": "Ctrl+I"
+        },
+        "-",
+        {
+          "label": "Erase Selection",
+          "keys": "Delete"
+        },
+        {
+          "label": "Fill Selection",
+          "keys": "Backspace"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Best Fit",
+          "keys": "Ctrl+B"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Full Screen",
+          "keys": "F11"
+        }
+      ]
+    },
+    {
+      "label": "Image",
+      "items": [
+        {
+          "label": "Crop to Selection",
+          "keys": "Ctrl+Shift+X"
+        },
+        {
+          "label": "Auto Crop",
+          "keys": "Ctrl+Alt+X"
+        },
+        "-",
+        {
+          "label": "Resize Image…",
+          "keys": "Ctrl+R"
+        },
+        {
+          "label": "Resize Canvas…",
+          "keys": "Ctrl+Shift+R"
+        },
+        "-",
+        {
+          "label": "Rotate 90° Clockwise",
+          "keys": "Ctrl+H"
+        },
+        {
+          "label": "Rotate 90° Counter-Clockwise",
+          "keys": "Ctrl+G"
+        },
+        {
+          "label": "Rotate 180°",
+          "keys": "Ctrl+J"
+        },
+        "-",
+        {
+          "label": "Flatten",
+          "keys": "Ctrl+Shift+F"
+        }
+      ]
+    },
+    {
+      "label": "Layers",
+      "items": [
+        {
+          "label": "Add New Layer",
+          "keys": "Ctrl+Shift+N"
+        },
+        {
+          "label": "Duplicate Layer",
+          "keys": "Ctrl+Shift+D"
+        },
+        {
+          "label": "Delete Layer",
+          "keys": "Ctrl+Shift+Delete"
+        },
+        {
+          "label": "Merge Layer Down",
+          "keys": "Ctrl+M"
+        },
+        "-",
+        {
+          "label": "Layer Properties…",
+          "keys": "F4"
+        }
+      ]
+    },
+    {
+      "label": "Adjustments",
+      "items": [
+        {
+          "label": "Auto Level",
+          "keys": "Ctrl+Shift+L"
+        },
+        {
+          "label": "Black and White",
+          "keys": "Ctrl+Shift+G"
+        },
+        {
+          "label": "Curves…",
+          "keys": "Ctrl+Shift+M"
+        },
+        {
+          "label": "Hue / Saturation…",
+          "keys": "Ctrl+Shift+U"
+        },
+        {
+          "label": "Invert Colors",
+          "keys": "Ctrl+Shift+I"
+        },
+        {
+          "label": "Levels…",
+          "keys": "Ctrl+L"
+        },
+        {
+          "label": "Posterize…",
+          "keys": "Ctrl+Shift+P"
+        },
+        {
+          "label": "Sepia",
+          "keys": "Ctrl+Shift+E"
+        }
+      ]
+    }
+  ]
+}

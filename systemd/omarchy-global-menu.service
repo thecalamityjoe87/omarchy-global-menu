@@ -4,7 +4,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.config/omarchy/plugins/primo.global-menu/bin/omarchy-global-menu-bridge
+ExecStart=%h/.config/omarchy/plugins/thecalamityjoe87.global-menu/bin/omarchy-global-menu-bridge
 Restart=on-failure
 RestartSec=2
 Type=simple

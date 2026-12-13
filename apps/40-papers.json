@@ -1,0 +1,145 @@
+{
+  "name": "Papers",
+  "match": {
+    "class": [
+      "^org\\.gnome\\.(Papers|Evince)$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "Open…",
+          "keys": "Ctrl+O"
+        },
+        {
+          "label": "Open a Copy",
+          "keys": "Ctrl+N"
+        },
+        {
+          "label": "Save As…",
+          "keys": "Ctrl+S"
+        },
+        {
+          "label": "Print…",
+          "keys": "Ctrl+P"
+        },
+        "-",
+        {
+          "label": "Close",
+          "keys": "Ctrl+W"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Copy",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "Select All",
+          "keys": "Ctrl+A"
+        },
+        "-",
+        {
+          "label": "Find…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Find Next",
+          "keys": "Ctrl+G"
+        },
+        {
+          "label": "Find Previous",
+          "keys": "Ctrl+Shift+G"
+        },
+        "-",
+        {
+          "label": "Add Bookmark",
+          "keys": "Ctrl+D"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        "-",
+        {
+          "label": "Continuous",
+          "keys": "C"
+        },
+        {
+          "label": "Dual Pages",
+          "keys": "D"
+        },
+        "-",
+        {
+          "label": "Rotate Left",
+          "keys": "Ctrl+Left"
+        },
+        {
+          "label": "Rotate Right",
+          "keys": "Ctrl+Right"
+        },
+        "-",
+        {
+          "label": "Side Panel",
+          "keys": "F9"
+        },
+        {
+          "label": "Full Screen",
+          "keys": "F11"
+        },
+        {
+          "label": "Presentation",
+          "keys": "F5"
+        }
+      ]
+    },
+    {
+      "label": "Go",
+      "items": [
+        {
+          "label": "Previous Page",
+          "keys": "P"
+        },
+        {
+          "label": "Next Page",
+          "keys": "N"
+        },
+        {
+          "label": "First Page",
+          "keys": "Ctrl+Home"
+        },
+        {
+          "label": "Last Page",
+          "keys": "Ctrl+End"
+        },
+        "-",
+        {
+          "label": "Go to Page…",
+          "keys": "Ctrl+L"
+        },
+        {
+          "label": "Back",
+          "keys": "Alt+Left"
+        },
+        {
+          "label": "Forward",
+          "keys": "Alt+Right"
+        }
+      ]
+    }
+  ]
+}

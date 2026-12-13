@@ -1,0 +1,94 @@
+{
+  "name": "kitty terminal",
+  "match": {
+    "class": [
+      "^kitty$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "File",
+      "mode": "append",
+      "items": [
+        {
+          "label": "New Tab",
+          "keys": "Ctrl+Shift+T"
+        },
+        {
+          "label": "Close Tab",
+          "keys": "Ctrl+Shift+Q"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Copy",
+          "keys": "Ctrl+Shift+C"
+        },
+        {
+          "label": "Paste",
+          "keys": "Ctrl+Shift+V"
+        },
+        "-",
+        {
+          "label": "Show Scrollback",
+          "keys": "Ctrl+Shift+H"
+        },
+        {
+          "label": "Open URL…",
+          "keys": "Ctrl+Shift+E"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+Shift+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+Shift+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+Shift+Backspace"
+        },
+        "-",
+        {
+          "label": "Scroll Up a Page",
+          "keys": "Ctrl+Shift+PgUp"
+        },
+        {
+          "label": "Scroll Down a Page",
+          "keys": "Ctrl+Shift+PgDn"
+        }
+      ]
+    },
+    {
+      "label": "Shell",
+      "items": [
+        {
+          "label": "Interrupt",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "End of Input",
+          "keys": "Ctrl+D"
+        },
+        {
+          "label": "Suspend",
+          "keys": "Ctrl+Z"
+        },
+        "-",
+        {
+          "label": "Clear Screen",
+          "keys": "Ctrl+L"
+        }
+      ]
+    }
+  ]
+}

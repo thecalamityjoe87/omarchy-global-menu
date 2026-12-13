@@ -1,0 +1,62 @@
+{
+  "name": "Terminal",
+  "match": {
+    "tag": [
+      "terminal"
+    ]
+  },
+  "menus": [
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Copy",
+          "keys": "Ctrl+Shift+C"
+        },
+        {
+          "label": "Paste",
+          "keys": "Ctrl+Shift+V"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        }
+      ]
+    },
+    {
+      "label": "Shell",
+      "items": [
+        {
+          "label": "Interrupt",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "End of Input",
+          "keys": "Ctrl+D"
+        },
+        {
+          "label": "Suspend",
+          "keys": "Ctrl+Z"
+        },
+        "-",
+        {
+          "label": "Clear Screen",
+          "keys": "Ctrl+L"
+        }
+      ]
+    }
+  ]
+}

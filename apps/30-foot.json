@@ -1,0 +1,89 @@
+{
+  "name": "foot terminal",
+  "match": {
+    "class": [
+      "^(foot|footclient)$",
+      "^org\\.omarchy\\.agent$"
+    ]
+  },
+  "menus": [
+    {
+      "label": "Edit",
+      "items": [
+        {
+          "label": "Copy",
+          "keys": "Ctrl+Shift+C"
+        },
+        {
+          "label": "Paste",
+          "keys": "Ctrl+Shift+V"
+        },
+        {
+          "label": "Paste Selection",
+          "keys": "Shift+Insert"
+        },
+        "-",
+        {
+          "label": "Search Scrollback…",
+          "keys": "Ctrl+Shift+R"
+        },
+        {
+          "label": "Open URL…",
+          "keys": "Ctrl+Shift+O"
+        },
+        {
+          "label": "Copy URL…",
+          "keys": "Ctrl+Alt+Shift+O"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "items": [
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        },
+        "-",
+        {
+          "label": "Scroll Up a Page",
+          "keys": "Shift+PgUp"
+        },
+        {
+          "label": "Scroll Down a Page",
+          "keys": "Shift+PgDn"
+        }
+      ]
+    },
+    {
+      "label": "Shell",
+      "items": [
+        {
+          "label": "Interrupt",
+          "keys": "Ctrl+C"
+        },
+        {
+          "label": "End of Input",
+          "keys": "Ctrl+D"
+        },
+        {
+          "label": "Suspend",
+          "keys": "Ctrl+Z"
+        },
+        "-",
+        {
+          "label": "Clear Screen",
+          "keys": "Ctrl+L"
+        }
+      ]
+    }
+  ]
+}

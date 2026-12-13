@@ -1,0 +1,139 @@
+{
+  "name": "mpv",
+  "match": {
+    "class": [
+      "^mpv$"
+    ]
+  },
+  "hide": [
+    "Edit"
+  ],
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "Quit",
+          "keys": "Q"
+        },
+        {
+          "label": "Quit and Remember Position",
+          "keys": "Shift+Q"
+        }
+      ]
+    },
+    {
+      "label": "Playback",
+      "items": [
+        {
+          "label": "Play / Pause",
+          "keys": "Space"
+        },
+        "-",
+        {
+          "label": "Back 5 Seconds",
+          "keys": "Left"
+        },
+        {
+          "label": "Forward 5 Seconds",
+          "keys": "Right"
+        },
+        {
+          "label": "Back 1 Minute",
+          "keys": "Down"
+        },
+        {
+          "label": "Forward 1 Minute",
+          "keys": "Up"
+        },
+        "-",
+        {
+          "label": "Previous in Playlist",
+          "keys": "Shift+,",
+          "shortcut": "<"
+        },
+        {
+          "label": "Next in Playlist",
+          "keys": "Shift+.",
+          "shortcut": ">"
+        },
+        "-",
+        {
+          "label": "Slower",
+          "keys": "["
+        },
+        {
+          "label": "Faster",
+          "keys": "]"
+        },
+        {
+          "label": "Normal Speed",
+          "keys": "Backspace"
+        },
+        "-",
+        {
+          "label": "Step Frame",
+          "keys": "."
+        },
+        {
+          "label": "Step Frame Back",
+          "keys": ","
+        }
+      ]
+    },
+    {
+      "label": "Audio",
+      "items": [
+        {
+          "label": "Volume Up",
+          "keys": "0"
+        },
+        {
+          "label": "Volume Down",
+          "keys": "9"
+        },
+        {
+          "label": "Mute",
+          "keys": "M"
+        },
+        "-",
+        {
+          "label": "Next Audio Track",
+          "keys": "Shift+3",
+          "shortcut": "#"
+        }
+      ]
+    },
+    {
+      "label": "Video",
+      "items": [
+        {
+          "label": "Full Screen",
+          "keys": "F"
+        },
+        {
+          "label": "Screenshot",
+          "keys": "S"
+        },
+        "-",
+        {
+          "label": "Toggle Subtitles",
+          "keys": "V"
+        },
+        {
+          "label": "Next Subtitle Track",
+          "keys": "J"
+        },
+        "-",
+        {
+          "label": "Show Stats",
+          "keys": "I"
+        },
+        {
+          "label": "Show Progress",
+          "keys": "O"
+        }
+      ]
+    }
+  ]
+}
