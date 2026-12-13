@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "thecalamityjoe87.global-menu",
-  "name": "Global menu",
+  "name": "Global Menu",
   "version": "1.6.0",
   "author": "thecalamityjoe87",
   "license": "MIT",
@@ -14,7 +14,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Global menu",
+    "displayName": "Global Menu",
     "description": "Shows the focused window's menu in the bar.",
     "category": "Compositor",
     "allowMultiple": false,
