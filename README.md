@@ -48,6 +48,80 @@ systemctl --user enable --now omarchy-global-menu.service
 The `~/.local/bin` symlink is only for calling the CLI by hand; the widget
 resolves the bridge relative to the plugin directory.
 
+## Which window the menu follows
+
+The bar shows the menu of the window you are working in, which is normally the
+focused window. Hyprland's `input:follow_mouse` setting decides what "focused"
+means, and Omarchy's default, `1`, focuses any window the cursor enters. On
+the way from a window up to the bar, the cursor crosses other windows and
+focuses each of them in turn. If the menu simply followed focus, it would end
+up showing the last window crossed, and its actions would go to that window.
+
+### What the plugin does
+
+The daemon reads `input:follow_mouse` from Hyprland. When it is anything but
+`1`, the cursor cannot move focus by itself, so the menu follows every focus
+change at once, with no delay. When it is `1`, the daemon tells apart the
+focus changes the cursor caused from all others:
+
+| Focus moved because…                                    | The menu switches                   |
+| ------------------------------------------------------- | ----------------------------------- |
+| the cursor entered a window                             | after the cursor stays there 0.35 s |
+| the cursor only passed through a window to the bar      | never                               |
+| the cursor returns to that window later                 | after it stays there 0.35 s         |
+| of the keyboard (a binding, Alt+Tab) or a dispatcher    | at once                             |
+| a window opened or closed                               | at once                             |
+| a workspace was picked on the bar                       | at once                             |
+| no window is left on the workspace                      | at once, to the Desktop menu        |
+| a menu popup closed and focus fell back to a window     | only once the cursor settles in it  |
+
+"Caused by the cursor" means the cursor is inside the newly focused window
+when focus moves. Keyboard focus bindings warp the cursor into the window
+they focus, so with hover focus on, they take the 0.35 s path too.
+
+Menu actions always go to the window the menu belongs to, even when Hyprland
+has focused another one meanwhile. Shortcut items send their keys to that
+window, and the window items (**Toggle Floating**, **Toggle Fullscreen**,
+**Move**, **Send to Scratchpad**) focus it before acting.
+
+The bar can therefore show one window's menu while another has keyboard
+focus: you moved the cursor to the bar across a window, and that window holds
+focus until you click or move back. Typing then goes to the focused window,
+not the one in the bar. With click-to-focus, below, this cannot happen.
+
+The 0.35 s delay is `FocusTracker.SETTLE_SEC` in
+`bin/omarchy-global-menu-bridge`.
+
+### Recommended: click to focus
+
+The plugin works with any `follow_mouse` value, but menus behave most like
+macOS when focus only moves on a click. Add to `~/.config/hypr/input.lua`,
+inside the `input = { … }` table:
+
+```lua
+hl.config({
+  input = {
+    follow_mouse = 2,
+  },
+})
+```
+
+Hyprland reloads the file on save; check with `hyprctl configerrors` and
+`hyprctl getoption input:follow_mouse`. The values:
+
+| `follow_mouse` | Behaviour                                                                    |
+| -------------- | ---------------------------------------------------------------------------- |
+| `0`            | moving the cursor never changes focus                                        |
+| `1`            | hovering a window focuses it (Omarchy's default)                             |
+| `2`            | clicking focuses; scrolling and hovering reach the window under the cursor   |
+| `3`            | keyboard and mouse focus are fully separate; clicking does not focus either  |
+
+Use `2`. With it, the menu switches only when you click a window, use a focus
+binding, or open or close a window, and it switches at once: the daemon sees
+that hover focus is off and skips the 0.35 s wait. Passing over windows on
+the way to the bar changes nothing. The daemon re-reads the setting every
+couple of seconds, so changing it needs no restart.
+
 ## Where menus come from
 
 The daemon walks a cascade for the focused window and uses the first hit:

@@ -209,11 +209,7 @@ def run_hyprctl(args, timeout=5.0):
 
 
 def active_window():
-    raw = run_hyprctl(["-j", "activewindow"])
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
+    data = hypr_query("activewindow")
     return data if isinstance(data, dict) else {}
 
 
@@ -227,6 +223,183 @@ SHELL_CLASSES = {"org.quickshell", "quickshell"}
 def is_shell_window(window):
     window_class = str((window or {}).get("class", "") or "")
     return window_class in SHELL_CLASSES
+
+
+def hypr_query(command):
+    """JSON answer to a Hyprland request such as "cursorpos" or "clients".
+
+    Asks the command socket directly, so the focus tracker can check the
+    cursor several times a second without spawning hyprctl each time.
+    """
+    raw = ""
+    instance = hypr_instance_dir()
+    if instance:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(1.0)
+                sock.connect(str(instance / ".socket.sock"))
+                sock.sendall(f"j/{command}".encode("utf-8"))
+                chunks = []
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            raw = b"".join(chunks).decode("utf-8", errors="replace")
+        except OSError as exc:
+            log(f"hypr socket {command} failed: {exc}")
+            raw = ""
+    if not raw.strip():
+        raw = run_hyprctl(["-j", command])
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def cursor_pos():
+    data = hypr_query("cursorpos")
+    if not isinstance(data, dict):
+        return None
+    try:
+        return (float(data["x"]), float(data["y"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def window_by_address(address):
+    if not address:
+        return None
+    clients = hypr_query("clients")
+    if not isinstance(clients, list):
+        return None
+    for client in clients:
+        if isinstance(client, dict) and client.get("address") == address:
+            return client
+    return None
+
+
+def cursor_in_window(window, pos):
+    if not window or pos is None:
+        return False
+    try:
+        x, y = window["at"]
+        w, h = window["size"]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return x <= pos[0] < x + w and y <= pos[1] < y + h
+
+
+_hover_focus_cache = {"at": -1e9, "value": True}
+
+
+def hover_focus_enabled(max_age=2.0):
+    """Whether entering a window with the cursor focuses it.
+
+    True for Hyprland's `input:follow_mouse = 1` (Omarchy's default). With 0,
+    2 or 3 the cursor cannot move keyboard focus, so every focus change is a
+    deliberate one and the menu can follow it without waiting. Cached briefly
+    because it is read on every focus change.
+    """
+    now = time.monotonic()
+    if now - _hover_focus_cache["at"] > max_age:
+        data = hypr_query("getoption input:follow_mouse")
+        value = data.get("int") if isinstance(data, dict) else None
+        _hover_focus_cache["value"] = value is None or value == 1
+        _hover_focus_cache["at"] = now
+    return _hover_focus_cache["value"]
+
+
+def window_key(window):
+    window = window or {}
+    return (window.get("address") or None, window.get("pid") or None, window.get("class") or None)
+
+
+class FocusTracker:
+    """Decides which window the bar's menu belongs to.
+
+    Hyprland's default `input:follow_mouse = 1` gives keyboard focus to any
+    window the cursor enters. Moving from a window up to the bar therefore
+    focuses every window on the way, and following focus blindly would leave
+    the bar showing the menu of the last window crossed, not the one being
+    worked in, so menu actions would land in the wrong window.
+
+    A focus change the cursor caused (the cursor is inside the newly focused
+    window) only takes the menu once the cursor has stayed inside that window
+    for `settle` seconds; a window merely crossed never does. Every other
+    focus change (keyboard, a window opening or closing, a workspace switch)
+    takes the menu at once. When follow_mouse is not 1 the cursor cannot move
+    focus at all, so every change takes the menu at once, with no delay.
+    """
+
+    SETTLE_SEC = 0.35
+    CHECK_SEC = 0.1
+
+    def __init__(self, window, settle=None, cursor=cursor_pos, active=active_window,
+                 hover_focus=hover_focus_enabled):
+        self.committed = window or {}
+        self._hover_focus = hover_focus
+        self.settle = self.SETTLE_SEC if settle is None else settle
+        self._cursor = cursor
+        self._active = active
+        self.candidate = None
+        self.inside_since = None
+        self.next_check = 0.0
+        self.after_shell = False
+
+    def _commit(self, window):
+        self.committed = window or {}
+        self.candidate = None
+        self.inside_since = None
+        return self.committed
+
+    def on_focus(self, window, now, immediate=False):
+        """Handle a focus change. Returns the window to switch to, or None."""
+        window = window or {}
+        if is_shell_window(window):
+            # The menu popup or the bar took focus: the user is using the
+            # current menu, so nothing crossed on the way there may replace it.
+            self.after_shell = True
+            self.candidate = None
+            self.inside_since = None
+            return None
+        after_shell, self.after_shell = self.after_shell, False
+        if window_key(window) == window_key(self.committed):
+            self.candidate = None
+            self.inside_since = None
+            return None
+        if immediate or not window.get("address") or not self._hover_focus():
+            return self._commit(window)
+        inside = cursor_in_window(window, self._cursor())
+        # Focus that moves with the cursor outside the window came from the
+        # keyboard or a dispatcher: take it now. The exception is focus
+        # falling back from a closed menu popup, while the cursor still sits
+        # on the bar: that window was only crossed on the way up.
+        if not inside and not after_shell:
+            return self._commit(window)
+        self.candidate = window
+        self.inside_since = now if inside else None
+        self.next_check = now + self.CHECK_SEC
+        return None
+
+    def poll(self, now):
+        """While a hovered window is waiting, check whether the cursor has
+        settled in it. Returns the window to switch to, or None."""
+        if self.candidate is None or now < self.next_check:
+            return None
+        self.next_check = now + self.CHECK_SEC
+        active = self._active()
+        if is_shell_window(active) or window_key(active) != window_key(self.candidate):
+            # A focus event for the change is on its way; it decides.
+            return None
+        if cursor_in_window(active, self._cursor()):
+            if self.inside_since is None:
+                self.inside_since = now
+            if now - self.inside_since >= self.settle:
+                return self._commit(active)
+        else:
+            self.inside_since = None
+        return None
 
 
 def find_desktop_file(app_id):
@@ -2318,6 +2491,15 @@ class SnapshotBuilder:
         # e.g. 'hl.dsp.window.float({ action = "toggle" })'.
         return {"kind": "hypr", "lua": lua_expr}
 
+    def hypr_window(self, lua_expr):
+        # A dispatcher that acts on the focused window. The menu's window is
+        # not always the focused one (hover focus can move on while the menu
+        # stays, see FocusTracker), so focus it first when they differ.
+        action = self.hypr(lua_expr)
+        if self.address:
+            action["window"] = self.address
+        return action
+
     def exec_cmd(self, command):
         return {"kind": "exec", "command": command}
 
@@ -2426,8 +2608,8 @@ class SnapshotBuilder:
     def view_menu(self):
         prefix = "view"
         return {"id": "view", "label": "View", "type": "menu", "items": [
-            self.item(prefix, "Toggle Floating", self.hypr('hl.dsp.window.float({ action = "toggle" })')),
-            self.item(prefix, "Toggle Fullscreen", self.hypr('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })')),
+            self.item(prefix, "Toggle Floating", self.hypr_window('hl.dsp.window.float({ action = "toggle" })')),
+            self.item(prefix, "Toggle Fullscreen", self.hypr_window('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })')),
         ]}
 
     def window_menu(self):
@@ -2436,12 +2618,12 @@ class SnapshotBuilder:
             self.item(prefix, "Next Workspace", self.hypr('hl.dsp.focus({ workspace = "e+1" })')),
             self.item(prefix, "Previous Workspace", self.hypr('hl.dsp.focus({ workspace = "e-1" })')),
             self.separator(prefix),
-            self.item(prefix, "Move Left", self.hypr('hl.dsp.window.move({ direction = "l" })')),
-            self.item(prefix, "Move Right", self.hypr('hl.dsp.window.move({ direction = "r" })')),
-            self.item(prefix, "Move Up", self.hypr('hl.dsp.window.move({ direction = "u" })')),
-            self.item(prefix, "Move Down", self.hypr('hl.dsp.window.move({ direction = "d" })')),
+            self.item(prefix, "Move Left", self.hypr_window('hl.dsp.window.move({ direction = "l" })')),
+            self.item(prefix, "Move Right", self.hypr_window('hl.dsp.window.move({ direction = "r" })')),
+            self.item(prefix, "Move Up", self.hypr_window('hl.dsp.window.move({ direction = "u" })')),
+            self.item(prefix, "Move Down", self.hypr_window('hl.dsp.window.move({ direction = "d" })')),
             self.separator(prefix),
-            self.item(prefix, "Send to Scratchpad", self.hypr('hl.dsp.window.move({ workspace = "special:scratchpad", follow = true })')),
+            self.item(prefix, "Send to Scratchpad", self.hypr_window('hl.dsp.window.move({ workspace = "special:scratchpad", follow = true })')),
         ]}
 
     def help_menu(self):
@@ -2877,6 +3059,9 @@ def execute_action(action):
         expr = action.get("lua") or ""
         if not expr:
             return False
+        window = action.get("window") or ""
+        if window and active_window().get("address") != window:
+            run_hyprctl(["dispatch", f"hl.dsp.focus({{ window = {_lua_str('address:' + window)} }})"])
         run_hyprctl(["dispatch", expr])
         return True
     if kind == "exec":
@@ -3527,7 +3712,11 @@ def run_daemon():
     watcher.watch(snapshot, lambda: refresh_on_menu_change())
     atspi_watcher = AtspiChangeWatcher()
     atspi_watcher.pid = initial_window.get("pid") or 0
-    last_window_key = (initial_window.get("address"), initial_window.get("pid"), initial_window.get("class"))
+    focus = FocusTracker(initial_window)
+    # Until when a focus change counts as caused by a window opening or
+    # closing rather than by the cursor (the events can arrive in separate
+    # reads from the activewindow event that follows them).
+    focus_immediate_until = 0.0
 
     sock = connect_events()
     buffer = ""
@@ -3586,7 +3775,7 @@ def run_daemon():
         request_refresh(force=True)
 
     while True:
-        refreshed = False
+        focus_changed = False
 
         # Keep the AT-SPI registration alive: the a11y bus (or the launcher
         # that tracks it) can be restarted under us, and IsEnabled would
@@ -3610,13 +3799,16 @@ def run_daemon():
             request_refresh(force=True)
 
         if refresh_pending:
-            window = active_window()
-            if is_shell_window(window):
+            # The menu changed in the app the bar shows, which is not always
+            # the focused one (see FocusTracker): re-read that window.
+            committed = focus.committed
+            window = window_by_address(committed.get("address")) if committed.get("address") else committed
+            if window is None:
+                # It closed; a focus event will pick the next window.
                 refresh_pending = False
                 refresh_forced = False
             else:
-                win_key = (window.get("address"), window.get("pid"), window.get("class"))
-                last_window_key = win_key
+                focus.committed = window
                 refresh_for(window, force=refresh_forced)
         if sock is None:
             sock = connect_events()
@@ -3645,7 +3837,11 @@ def run_daemon():
                 if not line:
                     continue
                 if line.startswith("activewindow>>"):
-                    refreshed = True
+                    focus_changed = True
+                elif line.startswith(("openwindow>>", "closewindow>>")):
+                    # Focus that follows one of these was not caused by the
+                    # cursor crossing a window, so the menu follows it now.
+                    focus_immediate_until = time.monotonic() + 0.5
 
         try:
             request_mtime = REQUEST_FILE.stat().st_mtime if REQUEST_FILE.exists() else 0.0
@@ -3655,17 +3851,21 @@ def run_daemon():
             last_request_mtime = request_mtime
             handle_requests(item_map)
 
-        if refreshed:
+        target = None
+        if focus_changed:
             window = active_window()
             if is_shell_window(window):
                 log(f"focus -> shell window, keeping '{snapshot['appName']}' menu")
-            else:
-                win_key = (window.get("address"), window.get("pid"), window.get("class"))
-                if win_key == last_window_key and not refresh_pending:
-                    pass
-                else:
-                    last_window_key = win_key
-                    refresh_for(window)
+            now = time.monotonic()
+            immediate = now < focus_immediate_until
+            focus_immediate_until = 0.0
+            target = focus.on_focus(window, now, immediate=immediate)
+            if target is None and focus.candidate is not None:
+                log(f"focus -> '{window.get('class')}' under the cursor; waiting for it to settle")
+        else:
+            target = focus.poll(time.monotonic())
+        if target is not None:
+            refresh_for(target)
 
         # Dispatch pending GIO/D-Bus signal callbacks (menu-change signals).
         # call_sync blocks on the main context, but signal delivery only

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "thecalamityjoe87.global-menu",
   "name": "Global menu",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "thecalamityjoe87",
   "license": "MIT",
   "description": "macOS-style app menu bar for the focused window, driven by the omarchy-global-menu-bridge daemon.",
