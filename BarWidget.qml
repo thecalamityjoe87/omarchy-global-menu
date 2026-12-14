@@ -339,7 +339,8 @@ BarWidget {
         }
 
         // The Omarchy logo, from the omarchy font as the bar's own menu
-        // button draws it, in white.
+        // button draws it, in the bar's text color so it stays visible on
+        // light themes.
         Rectangle {
           visible: root.onDesktop && logoMouse.containsMouse
           anchors.fill: parent
@@ -351,7 +352,7 @@ BarWidget {
           anchors.centerIn: parent
           visible: root.onDesktop
           text: "\ue900"
-          color: "#ffffff"
+          color: root.bar ? root.bar.barForeground : Commons.Color.foreground
           font.family: "omarchy"
           font.pixelSize: Style.font.body
           renderType: Text.NativeRendering
