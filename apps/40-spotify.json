@@ -9,7 +9,7 @@
   "appMenu": [
     {
       "label": "Settings…",
-      "keys": "Ctrl+,"
+      "keys": "Ctrl+P"
     },
     {
       "label": "Keyboard Shortcuts",
@@ -34,10 +34,6 @@
       "label": "Edit",
       "mode": "append",
       "items": [
-        {
-          "label": "Filter…",
-          "keys": "Ctrl+F"
-        },
         {
           "label": "Search…",
           "keys": "Ctrl+K"
