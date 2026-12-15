@@ -1,0 +1,92 @@
+{
+  "name": "ZapFast",
+  "match": {
+    "class": [
+      "^rocks\\.zapfast\\.ZapFast$"
+    ]
+  },
+  "appMenu": [
+    {
+      "label": "Settings…",
+      "keys": "Ctrl+,"
+    },
+    {
+      "label": "Keyboard Shortcuts",
+      "keys": "Ctrl+/"
+    }
+  ],
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "New Chat…",
+          "keys": "Ctrl+N"
+        },
+        "-",
+        {
+          "label": "Close Window",
+          "keys": "Ctrl+W"
+        },
+        {
+          "label": "Quit",
+          "keys": "Ctrl+Q"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "mode": "append",
+      "items": [
+        {
+          "label": "Find…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Search Chats…",
+          "keys": "Ctrl+K"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "mode": "prepend",
+      "items": [
+        {
+          "label": "Chats",
+          "keys": "Ctrl+Shift+1"
+        },
+        {
+          "label": "Calls",
+          "keys": "Ctrl+Shift+2"
+        },
+        {
+          "label": "Updates",
+          "keys": "Ctrl+Shift+3"
+        },
+        {
+          "label": "Communities",
+          "keys": "Ctrl+Shift+4"
+        },
+        "-",
+        {
+          "label": "Show or Hide Chat List",
+          "keys": "Ctrl+B"
+        },
+        "-",
+        {
+          "label": "Zoom In",
+          "keys": "Ctrl+="
+        },
+        {
+          "label": "Zoom Out",
+          "keys": "Ctrl+-"
+        },
+        {
+          "label": "Actual Size",
+          "keys": "Ctrl+0"
+        }
+      ]
+    }
+  ]
+}

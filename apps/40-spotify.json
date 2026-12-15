@@ -1,0 +1,170 @@
+{
+  "name": "Spotify",
+  "match": {
+    "class": [
+      "^spotify$",
+      "^com\\.spotify\\.Client$"
+    ]
+  },
+  "appMenu": [
+    {
+      "label": "Settings…",
+      "keys": "Ctrl+,"
+    },
+    {
+      "label": "Keyboard Shortcuts",
+      "keys": "Ctrl+/"
+    }
+  ],
+  "menus": [
+    {
+      "label": "File",
+      "items": [
+        {
+          "label": "New Playlist",
+          "keys": "Ctrl+N"
+        },
+        {
+          "label": "New Playlist Folder",
+          "keys": "Ctrl+Shift+N"
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "mode": "append",
+      "items": [
+        {
+          "label": "Filter…",
+          "keys": "Ctrl+F"
+        },
+        {
+          "label": "Search…",
+          "keys": "Ctrl+K"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "mode": "prepend",
+      "items": [
+        {
+          "label": "Now Playing",
+          "keys": "Alt+Shift+J"
+        },
+        {
+          "label": "Queue",
+          "keys": "Alt+Shift+Q"
+        },
+        {
+          "label": "Friend Activity",
+          "keys": "Alt+Shift+U"
+        },
+        {
+          "label": "Connect to a Device",
+          "keys": "Alt+Shift+D"
+        },
+        "-",
+        {
+          "label": "Show or Hide Your Library",
+          "keys": "Alt+Shift+L"
+        },
+        {
+          "label": "Show or Hide Now Playing Sidebar",
+          "keys": "Alt+Shift+R"
+        }
+      ]
+    },
+    {
+      "label": "Go",
+      "items": [
+        {
+          "label": "Back",
+          "keys": "Alt+Left"
+        },
+        {
+          "label": "Forward",
+          "keys": "Alt+Right"
+        },
+        "-",
+        {
+          "label": "Home",
+          "keys": "Alt+Shift+H"
+        },
+        {
+          "label": "Your Library",
+          "keys": "Alt+Shift+0"
+        },
+        {
+          "label": "Liked Songs",
+          "keys": "Alt+Shift+S"
+        },
+        {
+          "label": "Recently Played",
+          "keys": "Alt+Shift+Y"
+        },
+        "-",
+        {
+          "label": "Playlists",
+          "keys": "Alt+Shift+1"
+        },
+        {
+          "label": "Podcasts",
+          "keys": "Alt+Shift+2"
+        },
+        {
+          "label": "Artists",
+          "keys": "Alt+Shift+3"
+        },
+        {
+          "label": "Albums",
+          "keys": "Alt+Shift+4"
+        },
+        {
+          "label": "Audiobooks",
+          "keys": "Alt+Shift+5"
+        },
+        "-",
+        {
+          "label": "Made For You",
+          "keys": "Alt+Shift+M"
+        },
+        {
+          "label": "New Releases",
+          "keys": "Alt+Shift+N"
+        },
+        {
+          "label": "Charts",
+          "keys": "Alt+Shift+C"
+        }
+      ]
+    },
+    {
+      "label": "Playback",
+      "items": [
+        {
+          "label": "Like or Unlike Song",
+          "keys": "Alt+Shift+B"
+        },
+        "-",
+        {
+          "label": "Seek Forward",
+          "keys": "Shift+Right"
+        },
+        {
+          "label": "Seek Backward",
+          "keys": "Shift+Left"
+        },
+        "-",
+        {
+          "label": "Volume Up",
+          "keys": "Ctrl+Up"
+        },
+        {
+          "label": "Volume Down",
+          "keys": "Ctrl+Down"
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,7 @@ thecalamityjoe87.global-menu bar widget FileView-watches it.
 The menu is extracted from the app itself, in this order: org.gtk.Menus
 (GTK3), com.canonical.dbusmenu (KDE/Electron), the accessibility tree
 (AT-SPI: Qt, GTK4, Electron). Apps that expose none of those get the
+menus bundled in their own resources (GTK4/libadwaita) merged into the
 *desktop fallback* menu: the focused app's .desktop-file Actions plus
 standard window operations.
 
@@ -22,9 +23,13 @@ action (hyprctl dispatch or a launched command) back in the app.
 
 import argparse
 import base64
+import collections
 import configparser
+import copy
+import gettext
 import hashlib
 import json
+import mmap
 import os
 import re
 import select
@@ -34,6 +39,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 STATE_DIR = Path(
     os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")
@@ -50,6 +56,7 @@ _MENU_CONFIG_DEFAULTS = {
     "harvestMenus": False,
     "pollIntervalSec": 0.0,
     "serveAppMenuRegistrar": False,
+    "commandButtons": True,
 }
 _menu_config_cache = {"mtime": None, "data": dict(_MENU_CONFIG_DEFAULTS)}
 
@@ -65,6 +72,9 @@ def load_menu_config():
     menus to read them (see PopoverHarvester): it makes menus appear for apps
     that expose none, at the cost of those popups flashing on screen while the
     snapshot is built. Off by default.
+
+    `commandButtons` (on by default) adds the buttons in an app's window to its
+    menu when it has no menu of its own, see add_command_buttons().
 
     `pollIntervalSec` re-extracts the focused app's menu periodically as a
     catch-all for apps that emit no change signal at all. 0 (the default)
@@ -99,6 +109,8 @@ def load_menu_config():
                         data["icon"] = icon
                     if "harvestMenus" in parsed:
                         data["harvestMenus"] = parsed.get("harvestMenus") is True
+                    if "commandButtons" in parsed:
+                        data["commandButtons"] = parsed.get("commandButtons") is not False
                     if "serveAppMenuRegistrar" in parsed:
                         data["serveAppMenuRegistrar"] = parsed.get("serveAppMenuRegistrar") is True
                     if "pollIntervalSec" in parsed:
@@ -708,7 +720,7 @@ _KEY_DISPLAY = {
     "equal": "=", "minus": "-", "plus": "+", "comma": ",", "period": ".",
     "slash": "/", "backslash": "\\", "semicolon": ";", "apostrophe": "'",
     "bracketleft": "[", "bracketright": "]", "grave": "`", "numbersign": "#",
-    "space": "Space", "Return": "Enter", "Escape": "Esc", "BackSpace": "Backspace",
+    "question": "?", "space": "Space", "Return": "Enter", "Escape": "Esc", "BackSpace": "Backspace",
     "Prior": "PgUp", "Next": "PgDn", "Left": "←", "Right": "→", "Up": "↑",
     "Down": "↓",
 }
@@ -1145,7 +1157,7 @@ def _serialize_variant(variant):
     """JSON-safe form of a GVariant: {type, data(base64 of serialized bytes)}."""
     GLib = _gio_import()[1]
     try:
-        data = variant.get_data()
+        data = variant.get_data_as_bytes().get_data() or b""
     except Exception:  # noqa: BLE001
         return None
     return {"type": variant.get_type_string(), "data": base64.b64encode(data).decode("ascii")}
@@ -1521,8 +1533,11 @@ class DbusMenuExtractor:
             return None
         return self.build_at(*self.found)
 
-    def build_at(self, name, path):
-        """Build from an explicit (service, object path), no discovery."""
+    def build_at(self, name, path, flat=False):
+        """Build from an explicit (service, object path), no discovery.
+
+        With `flat`, the items of a context menu rather than a menubar.
+        """
         self.found = (name, path)
         Gio, _ = _gio_import()
         _, root = self._get_layout()
@@ -1597,6 +1612,9 @@ class DbusMenuExtractor:
                     }
                 )
             return items_out
+
+        if flat:
+            return build_menu(root)
 
         menubar = []
         nested = 0
@@ -2409,6 +2427,965 @@ def harvest_menubar(pid, title):
     return menubar
 
 
+# ---------------------------------------------------------------------------
+# GNOME menus: menu models read from the app's own resources
+#
+# GTK4 apps do not export their menus over D-Bus, but they do ship them as
+# <menu> elements in GtkBuilder files, bundled as a GResource inside the
+# executable or in a *.gresource file the process has mapped. They also still
+# export their app.* and win.* actions over D-Bus (org.gtk.Actions). Joining
+# the two gives real menu items that can be triggered:
+#   - app.* / win.* items are activated over D-Bus;
+#   - items of private action groups (doc.*, page.*) use the keyboard shortcut
+#     the app declares for them, if it declares one;
+#   - everything else is dropped, so no dead items are shown.
+# The result is merged into the fallback menubar (and so into app profiles).
+# ---------------------------------------------------------------------------
+
+_GRESOURCE_MAGIC = b"GVariant\0\0\0\0"
+_GRESOURCE_MAX_BYTES = 200 * 1024 * 1024
+# Toolkit resources an app may map or embed next to its own.
+_TOOLKIT_PREFIXES = ("/org/gtk/", "/org/gnome/Adwaita/", "/org/gnome/adwaita/", "/org/freedesktop/")
+_gnome_ui_cache = {}  # ((path, inode, mtime, size), ...) -> parsed ui
+
+_PRIMARY_MENU_ID = re.compile(r"^(app|application|primary|main|hamburger|window|win)?[-_]?menu$", re.IGNORECASE)
+_CONTEXT_MENU_ID = re.compile(r"pop-?up|popover|context|right[-_]?click", re.IGNORECASE)
+# Where the items of a primary (hamburger) menu go, by action name.
+_GNOME_ROUTES = (
+    ("app", re.compile(r"^(about|preferences|settings|shortcuts|(show-)?help-overlay|quit)$|(^|-)(about|preferences|shortcuts)($|-)")),
+    ("help", re.compile(r"(^|-)(help|manual|documentation)($|-)")),
+    ("edit", re.compile(r"(^|-)(undo|redo|cut|copy|paste|select|find|search|replace)($|-)")),
+    ("view", re.compile(r"(^|-)(zoom|fullscreen|view|sidebar|sort|night|dark|style|theme)($|-)")),
+)
+
+
+def _gresource_files(pid):
+    """Openable paths of files that may hold the process's UI resources.
+
+    /proc/<pid>/root makes this work for flatpaks, whose paths only exist in
+    their own mount namespace.
+    """
+    files = [f"/proc/{pid}/exe"]
+    try:
+        with open(f"/proc/{pid}/maps", encoding="utf-8", errors="replace") as fh:
+            mapped = {line.split(None, 5)[5].strip() for line in fh if ".gresource" in line}
+    except (OSError, IndexError):
+        mapped = set()
+    files.extend(f"/proc/{pid}/root{path}" for path in sorted(mapped) if path.endswith(".gresource"))
+    return files
+
+
+def _gresource_ui_files(path):
+    """(resource path, bytes) of every .ui file bundled in `path`."""
+    Gio, GLib = _gio_import()
+    with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data[:8] != b"GVariant" and data[:4] != b"\x7fELF":
+            return
+        start = data.find(_GRESOURCE_MAGIC)
+        while start >= 0:
+            # gvdb header: magic(8) version(4) options(4) root start(4) end(4).
+            # The magic also occurs as a plain string in binaries linking GLib.
+            end = int.from_bytes(data[start + 20:start + 24], "little")
+            following = data.find(_GRESOURCE_MAGIC, start + 8)
+            if 24 <= end <= len(data) - start:
+                stop = following if following >= 0 else len(data)
+                try:
+                    resource = Gio.Resource.new_from_data(GLib.Bytes.new(data[start:stop]))
+                    yield from _walk_gresource(resource, "/")
+                except GLib.Error:
+                    pass
+            start = following
+
+
+def _walk_gresource(resource, path):
+    Gio, _ = _gio_import()
+    for child in resource.enumerate_children(path, Gio.ResourceLookupFlags.NONE):
+        full = path + child
+        if child.endswith("/"):
+            if not full.startswith(_TOOLKIT_PREFIXES):
+                yield from _walk_gresource(resource, full)
+        elif child.endswith(".ui"):
+            yield full, resource.lookup_data(full, Gio.ResourceLookupFlags.NONE).get_data()
+
+
+def _accel_to_key_spec(accel):
+    """'<Control><Shift>g' -> 'Ctrl+Shift+g'; '' when it is not safe to send.
+
+    Bare keys are refused: sent to a window whose focus is in a text field,
+    they would type a character instead of running the command.
+    """
+    first = re.split(r"[|\s]+", str(accel or "").strip())[0]
+    mods = re.findall(r"<([^>]+)>", first)
+    key = re.sub(r"<[^>]+>", "", first)
+    names = {"primary": "Ctrl", "control": "Ctrl", "ctrl": "Ctrl", "ctl": "Ctrl",
+             "shift": "Shift", "shft": "Shift", "alt": "Alt", "super": "Super", "meta": "Super"}
+    try:
+        mods = [names[m.lower()] for m in mods]
+    except KeyError:
+        return ""
+    if not key or not re.fullmatch(r"\w+", key):
+        return ""
+    if not set(mods) - {"Shift"} and not re.fullmatch(r"F\d+", key):
+        return ""
+    return "+".join(mods + [key])
+
+
+def _label_key(label):
+    return clean_menu_label(label).replace("…", "").replace("...", "").strip().casefold()
+
+
+def _ui_property(obj, *names):
+    for prop in obj.findall("property"):
+        if (prop.get("name") or "").replace("_", "-") in names:
+            return (prop.text or "").strip()
+    return ""
+
+
+def parse_gnome_ui(files):
+    """Menus and shortcuts from GtkBuilder files, as plain data.
+
+    `files` is an iterable of (resource path, xml bytes). Returns
+    {"menus": [{"id", "primary", "items"}], "accels": {(action, target): spec},
+     "titles": {label: spec}}; items are dicts with label/context/domain/
+    action/target/targetType/hiddenWhen, or "-" or a submenu with "items".
+    """
+    menus, accels, titles = [], {}, {}
+
+    def attributes(node):
+        return {(a.get("name") or "").replace("_", "-"): a for a in node.findall("attribute")}
+
+    def text(attrs, name):
+        return (attrs[name].text or "").strip() if name in attrs else ""
+
+    def read_items(node, domain):
+        items = []
+        for child in node:
+            if child.tag not in ("section", "submenu", "item"):
+                continue
+            attrs = attributes(child)
+            label = attrs.get("label")
+            entry = {"label": text(attrs, "label"), "domain": domain,
+                     "context": label.get("context") if label is not None else None}
+            if child.tag == "section":
+                items += ["-", *read_items(child, domain), "-"]
+            elif child.tag == "submenu":
+                items.append({**entry, "items": read_items(child, domain)})
+            else:
+                target = attrs.get("target")
+                items.append({**entry, "action": text(attrs, "action"),
+                              "target": target.text or "" if target is not None else None,
+                              "targetType": target.get("type") if target is not None else None,
+                              "hiddenWhen": text(attrs, "hidden-when")})
+        return items
+
+    for path, data in files:
+        try:
+            root = ElementTree.fromstring(data)
+        except (ElementTree.ParseError, ValueError):
+            continue
+        domain = root.get("domain")
+        primary, context = set(), set()
+        for obj in (o for o in root.iter() if o.tag in ("object", "template")):
+            cls = obj.get("class") or ""
+            model = _ui_property(obj, "menu-model")
+            if cls == "GtkShortcut":
+                match = re.fullmatch(r"action\((.+)\)", _ui_property(obj, "action"))
+                spec = _accel_to_key_spec(_ui_property(obj, "trigger"))
+                if match and spec:
+                    accels.setdefault((match.group(1), _ui_property(obj, "arguments") or None), spec)
+            elif cls in ("AdwShortcutsItem", "GtkShortcutsShortcut"):
+                spec = _accel_to_key_spec(_ui_property(obj, "accelerator"))
+                action = _ui_property(obj, "action-name")
+                if spec and action:
+                    accels.setdefault((action, None), spec)
+                title = _label_key(_ui_property(obj, "title"))
+                if spec and title:
+                    titles.setdefault(title, spec)
+            elif model and cls.startswith("GtkPopoverMenu"):
+                context.add(model)
+            elif model and _ui_property(obj, "primary").lower() in ("true", "1", "yes"):
+                primary.add(model)
+        for node in root.iter("menu"):
+            menu_id = node.get("id") or ""
+            if not menu_id or menu_id in context or _CONTEXT_MENU_ID.search(menu_id):
+                continue
+            menus.append({"id": menu_id, "items": read_items(node, domain),
+                          "primary": menu_id in primary or bool(_PRIMARY_MENU_ID.match(menu_id))})
+    return {"menus": menus, "accels": accels, "titles": titles}
+
+
+def load_gnome_ui(pid):
+    """parse_gnome_ui() for a running process, cached while its files are unchanged."""
+    files, key = [], []
+    for path in _gresource_files(pid):
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if 0 < info.st_size <= _GRESOURCE_MAX_BYTES:
+            files.append(path)
+            key.append((os.path.basename(path), info.st_dev, info.st_ino, info.st_mtime, info.st_size))
+    key = tuple(key)
+    if key not in _gnome_ui_cache:
+        ui_files = []
+        for path in files:
+            try:
+                ui_files.extend(_gresource_ui_files(path))
+            except (OSError, ValueError) as exc:
+                log(f"gnome menus: {path}: {exc}")
+        if len(_gnome_ui_cache) >= 16:
+            _gnome_ui_cache.pop(next(iter(_gnome_ui_cache)))
+        _gnome_ui_cache[key] = parse_gnome_ui(ui_files)
+    return _gnome_ui_cache[key]
+
+
+class GnomeActions:
+    """The app.* and win.* actions a running GTK app exports over D-Bus."""
+
+    def __init__(self, pid, app_ids):
+        self.pid = pid
+        self.app_ids = [a for a in dict.fromkeys(app_ids) if a]
+        self.bus = None
+        self.paths = {}   # "app" / "win" -> object path
+        self.groups = {}  # "app" / "win" -> {name: (enabled, parameter type, state)}
+
+    def _describe(self, name, path):
+        Gio, _ = _gio_import()
+        try:
+            # NO_AUTO_START: the app id is also an activatable name, and
+            # reading a menu must never launch anything.
+            reply = _bus().call_sync(name, path, "org.gtk.Actions", "DescribeAll", None, None,
+                                     Gio.DBusCallFlags.NO_AUTO_START, 1000)
+            return {key: (bool(d[0]), d[1], d[2][0] if d[2] else None)
+                    for key, d in reply.unpack()[0].items()}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def discover(self):
+        Gio, _ = _gio_import()
+        found = None
+        # By app id first: a flatpak's connection belongs to xdg-dbus-proxy,
+        # so looking for names owned by the window's process misses it.
+        for app_id in self.app_ids:
+            if Gio.Application.id_is_valid(app_id):
+                path = "/" + app_id.replace(".", "/").replace("-", "_")
+                actions = self._describe(app_id, path)
+                if actions is not None:
+                    found = (app_id, path, actions)
+                    break
+        if not found:
+            for name in get_responsive_names(self.pid):
+                for path in _walk_gtk_app_objects(_bus(), name):
+                    actions = self._describe(name, path)
+                    if actions is not None:
+                        found = (name, path, actions)
+                        break
+                if found:
+                    break
+        if not found:
+            return False
+        self.bus, app_path, self.groups["app"] = found
+        self.paths["app"] = app_path
+        # Nothing links a Hyprland window to a D-Bus window object, so win.*
+        # is only usable while the app has a single window: with more, an item
+        # could act on the wrong one.
+        windows = re.findall(r'<node name="(\d+)"', _introspect(_bus(), self.bus, app_path + "/window") or "")
+        if len(windows) == 1:
+            path = f"{app_path}/window/{windows[0]}"
+            self.groups["win"] = self._describe(self.bus, path) or {}
+            self.paths["win"] = path
+        return True
+
+    def lookup(self, detailed, target=None, target_type=None):
+        """(action object, enabled, checkState) for a menu item, or None."""
+        Gio, GLib = _gio_import()
+        variant = None
+        try:
+            if target is not None:
+                variant = (GLib.Variant("s", target) if target_type in (None, "s")
+                           else GLib.Variant.parse(GLib.VariantType.new(target_type), target, None, None))
+            elif "::" in detailed or "(" in detailed:
+                _, detailed, variant = Gio.Action.parse_detailed_name(detailed)
+        except (GLib.Error, TypeError, ValueError):
+            return None
+        group, _, name = detailed.partition(".")
+        known = self.groups.get(group, {}).get(name)
+        if known is None:
+            return None
+        enabled, parameter, state = known
+        if parameter != (variant.get_type_string() if variant is not None else ""):
+            return None
+        action = {"kind": "gtk-group-action", "bus": self.bus, "path": self.paths[group], "action": name}
+        check = "none"
+        if variant is not None:
+            action["target"] = _serialize_variant(variant)
+            if state is not None and state == variant.unpack():
+                check = "radio"
+        elif state is True:
+            check = "check"
+        return action, enabled, check
+
+
+def _gnome_translator(pid, app_id):
+    """(text, domain, context) -> text in the user's language, if installed."""
+    root = f"/proc/{pid}/root"
+    dirs = [d for d in (f"{root}/app/share/locale", f"{root}/usr/share/locale") if os.path.isdir(d)]
+    try:
+        program = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+    except OSError:
+        program = ""
+    cache = {}
+
+    def catalogs(domain):
+        if domain not in cache:
+            cache[domain] = []
+            for name in dict.fromkeys(n for n in (domain, program, app_id, app_id.rpartition(".")[2].lower()) if n):
+                for directory in dirs:
+                    try:
+                        cache[domain].append(gettext.translation(name, directory))
+                    except (OSError, ValueError, UnicodeDecodeError):
+                        pass
+        return cache[domain]
+
+    def translate(text, domain=None, context=None):
+        for catalog in catalogs(domain) if text else ():
+            result = catalog.pgettext(context, text) if context else catalog.gettext(text)
+            if result != text:
+                return result
+        return text
+
+    return translate
+
+
+def _trim_separators(items):
+    out = []
+    for item in items:
+        if item["type"] == "separator" and (not out or out[-1]["type"] == "separator"):
+            continue
+        out.append(item)
+    while out and out[-1]["type"] == "separator":
+        out.pop()
+    return out
+
+
+def merge_gnome_menus(builder, menubar, ui, actions, translate=lambda text, *_: text):
+    """Add the app's own menu items to the fallback `menubar`, in place.
+
+    Returns the number of items added or taken over. Items the menubar already
+    has (same label or same shortcut) are not repeated.
+    """
+    by_label, shortcuts = {}, set()
+
+    def index(items):
+        for item in items:
+            if item.get("type") == "menu":
+                index(item.get("items") or [])
+            elif item.get("type") == "item":
+                by_label.setdefault(_label_key(item["label"]), item)
+                if item.get("shortcut"):
+                    shortcuts.add(item["shortcut"])
+
+    index(menubar)
+    count = 0
+
+    def convert(entries, prefix):
+        """[(route, item)]; separators have no route of their own."""
+        nonlocal count
+        out = []
+        for entry in entries:
+            if entry == "-":
+                out.append((None, builder.separator(prefix)))
+                continue
+            label = clean_menu_label(translate(entry["label"], entry["domain"], entry["context"]))
+            if not label:
+                continue
+            if "items" in entry:
+                children = convert(entry["items"], prefix)
+                items = _trim_separators([item for _, item in children])
+                if items:
+                    routes = [route for route, _ in children if route]
+                    out.append((routes[0] if routes else "file", {
+                        "id": builder.nid(prefix), "label": label, "type": "menu", "enabled": True,
+                        "icon": "", "checkState": "none", "shortcut": "", "action": None, "items": items}))
+                continue
+            name = entry["action"]
+            if not name or name == "app.quit":
+                continue  # the fallback's own Quit takes over app.quit, below
+            spec = ui["accels"].get((name, entry["target"])) or ""
+            if not spec and entry["target"] is None:
+                spec = ui["titles"].get(_label_key(entry["label"])) or ""
+            key_action, hint = builder.keys(spec) if spec else (None, "")
+            found = actions.lookup(name, entry["target"], entry["targetType"])
+            if found:
+                action, enabled, check = found
+            elif key_action and name.partition(".")[0] != "app":
+                # A missing app.* action means the app really lacks it.
+                action, enabled, check = key_action, True, "none"
+            else:
+                continue
+            if entry["hiddenWhen"] == "action-disabled" and not enabled:
+                continue
+            existing = by_label.get(_label_key(label))
+            if existing is not None:
+                # The generic items that only relaunch the program are
+                # better served by the app's own action.
+                if found and (existing.get("action") or {}).get("kind") == "exec":
+                    existing.update(action=action, enabled=enabled, shortcut=hint)
+                    count += 1
+                continue
+            if hint and hint in shortcuts:
+                continue
+            item = builder.item(prefix, label, action, enabled=enabled, check=check, shortcut=hint)
+            by_label[_label_key(label)] = item
+            if hint:
+                shortcuts.add(hint)
+            base = re.split(r"::|\(", name.partition(".")[2])[0].replace("_", "-").lower()
+            out.append((next((r for r, pattern in _GNOME_ROUTES if pattern.search(base)), "file"), item))
+            count += 1
+        return out
+
+    hidden = (builder.profile or {}).get("hide", set())
+    top = {menu["id"]: menu for menu in menubar}
+
+    def insert_menu(menu):
+        at = next((i for i, m in enumerate(menubar) if m["id"] in ("window", "help")), len(menubar))
+        menubar.insert(at, menu)
+
+    for spec in sorted(ui["menus"], key=lambda m: not m["primary"]):
+        menu_id = "g-" + re.sub(r"[^a-z0-9]+", "-", spec["id"].lower()).strip("-")
+        converted = convert(spec["items"], menu_id)
+        if not any(route for route, _ in converted):
+            continue
+        if not spec["primary"]:
+            words = re.sub(r"[-_\s]*menu$", "", spec["id"], flags=re.IGNORECASE)
+            label = re.sub(r"[-_\s]+", " ", words).strip().title()
+            if label.lower() not in hidden:
+                while menu_id in top:
+                    menu_id += "-2"
+                top[menu_id] = {"id": menu_id, "label": label, "type": "menu",
+                                "items": _trim_separators([item for _, item in converted])}
+                insert_menu(top[menu_id])
+            continue
+        for route in ("app", "file", "edit", "view", "help"):
+            items = _trim_separators([item for r, item in converted if r in (route, None)])
+            if not items or (route != "app" and route in hidden):
+                continue
+            menu = top.get(route)
+            if menu is None:
+                top[route] = menu = {"id": route, "label": route.title(), "type": "menu", "items": []}
+                if route == "help":
+                    menubar.append(menu)
+                else:
+                    insert_menu(menu)
+            old = menu["items"]
+            # Keep Close/Quit last, as every app does.
+            at = next((i for i, item in enumerate(old) if _label_key(item["label"]) in ("close", "close window", "quit")), len(old))
+            if route == "help":
+                at = 0
+            before, after = old[:at], old[at:]
+            menu["items"] = _trim_separators(
+                before + [builder.separator(route)] + items + [builder.separator(route)] + after)
+
+    # The fallback's Quit kills the process; let the app shut down by itself
+    # when it offers to.
+    quit_action = actions.lookup("app.quit")
+    if quit_action and quit_action[1]:
+        _replace_kill_actions(menubar, quit_action[0])
+    return count
+
+
+def add_gnome_menus(builder, menubar):
+    """Merge the app's bundled menus into `menubar`; its D-Bus source, or None."""
+    try:
+        actions = GnomeActions(builder.pid, [builder.app_id, builder.win.get("class")])
+        if not actions.discover():
+            return None
+        ui = load_gnome_ui(builder.pid)
+        if not ui["menus"]:
+            return None
+        translate = _gnome_translator(builder.pid, builder.app_id)
+        merged = copy.deepcopy(menubar)
+        if not merge_gnome_menus(builder, merged, ui, actions, translate):
+            return None
+        menubar[:] = merged
+        return {"name": actions.bus, "app": actions.paths["app"]}
+    except Exception as exc:  # noqa: BLE001
+        log(f"gnome menus failed: {exc}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Generic additions to the fallback menubar
+#
+# Three sources that work for any app offering them, with nothing app-specific:
+#   - the app's tray menu (StatusNotifierItem + dbusmenu);
+#   - playback controls of media players (MPRIS);
+#   - the command buttons in its window (accessibility tree).
+# Each only adds items the menubar does not have yet.
+# ---------------------------------------------------------------------------
+
+
+def _flatpak_scope(pid):
+    """The systemd scope of a flatpak instance, or '' for other processes."""
+    try:
+        cgroup = Path(f"/proc/{int(pid)}/cgroup").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    match = re.search(r"/(app-flatpak-[^/\n]+\.scope)", cgroup)
+    return match.group(1) if match else ""
+
+
+def _same_app(pid, other):
+    """Whether `other` is the process `pid` or, for a flatpak, belongs to the
+    same instance: a flatpak is on every bus as its xdg-dbus-proxy."""
+    if not pid or not other:
+        return False
+    if pid == other:
+        return True
+    scope = _flatpak_scope(pid)
+    return bool(scope) and _flatpak_scope(other) == scope
+
+
+def _bus_call(name, path, interface, method, parameters=None, timeout=500):
+    Gio, _ = _gio_import()
+    return _bus().call_sync(name, path, interface, method, parameters, None,
+                            Gio.DBusCallFlags.NO_AUTO_START, timeout).unpack()
+
+
+def _bus_property(name, path, interface, prop):
+    GLib = _gio_import()[1]
+    return _bus_call(name, path, "org.freedesktop.DBus.Properties", "Get",
+                     GLib.Variant("(ss)", (interface, prop)))[0]
+
+
+def _bus_name_pid(name):
+    GLib = _gio_import()[1]
+    try:
+        return _bus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         "GetConnectionUnixProcessID", GLib.Variant("(s)", (name,)))[0]
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+class MenuMerger:
+    """Adds items to a menubar, skipping what it already has."""
+
+    TITLES = {"file": "File", "edit": "Edit", "view": "View", "go": "Go",
+              "playback": "Playback", "tools": "Tools", "help": "Help"}
+
+    def __init__(self, builder, menubar):
+        self.builder = builder
+        self.menubar = menubar
+        self.hidden = (builder.profile or {}).get("hide", set())
+        self.labels, self.shortcuts = set(), set()
+        self._index(menubar)
+
+    def _index(self, items):
+        for item in items:
+            if item.get("type") == "separator":
+                continue
+            self.labels.add(_label_key(item.get("label") or ""))
+            if item.get("shortcut"):
+                self.shortcuts.add(item["shortcut"])
+            self._index(item.get("items") or [])
+
+    def has(self, label, shortcut=""):
+        return _label_key(label) in self.labels or bool(shortcut and shortcut in self.shortcuts)
+
+    def add(self, route, items, first=False):
+        """Put `items` in menu `route`, which is created if it is missing."""
+        items = _trim_separators(items)
+        if not items or (route != "app" and route in self.hidden):
+            return False
+        self._index(items)
+        title = self.TITLES.get(route, "")
+        menu = next((m for m in self.menubar if m.get("id") == route
+                     or (title and m.get("label") == title)), None)
+        if menu is None:
+            menu = {"id": route, "label": title, "type": "menu", "items": []}
+            at = len(self.menubar) if route == "help" else next(
+                (i for i, m in enumerate(self.menubar) if m["id"] in ("window", "help")), len(self.menubar))
+            self.menubar.insert(at, menu)
+        old = menu["items"]
+        # Keep Close/Quit last, as every app does.
+        at = 0 if first else next((i for i, item in enumerate(old) if _label_key(item.get("label") or "")
+                                   in ("close", "close window", "quit")), len(old))
+        line = self.builder.separator
+        menu["items"] = _trim_separators(old[:at] + [line(route)] + items + [line(route)] + old[at:])
+        return True
+
+
+def _replace_kill_actions(menubar, action):
+    """The fallback's Quit kills the process; use the app's own way instead."""
+    for menu in menubar:
+        for item in menu.get("items") or []:
+            if "window.kill(" in str((item.get("action") or {}).get("lua") or ""):
+                item["action"] = action
+
+
+# --- Tray menus ------------------------------------------------------------
+
+_SNI_WATCHER = "org.kde.StatusNotifierWatcher"
+_SNI_ITEM = "org.kde.StatusNotifierItem"
+_TRAY_INLINE_MAX = 8  # longer tray menus become a submenu
+
+
+def find_tray_menus(pid):
+    """[(bus name, dbusmenu path)] of the tray icons the app owns."""
+    try:
+        registered = _bus_property(_SNI_WATCHER, "/StatusNotifierWatcher", _SNI_WATCHER,
+                                   "RegisteredStatusNotifierItems")
+    except Exception:  # noqa: BLE001
+        return []
+    menus = []
+    for entry in registered:
+        name, slash, path = str(entry).partition("/")
+        if not _same_app(pid, _bus_name_pid(name)):
+            continue
+        try:
+            menu = _bus_property(name, slash + path or "/StatusNotifierItem", _SNI_ITEM, "Menu")
+        except Exception:  # noqa: BLE001
+            continue
+        if menu and menu not in ("/", "/NO_DBUSMENU"):
+            menus.append((name, menu))
+    return menus
+
+
+def add_tray_menu(builder, merger):
+    """Offer the app's tray menu in its app menu; returns D-Bus watches."""
+    watches = []
+    for name, path in find_tray_menus(builder.pid):
+        extractor = DbusMenuExtractor(builder.pid, builder.app_name, builder.address)
+        try:
+            items = extractor.build_at(name, path, flat=True)
+        except Exception as exc:  # noqa: BLE001
+            log(f"tray menu {name} {path}: {exc}")
+            continue
+        watches.append({"name": name, "path": path, "interface": "com.canonical.dbusmenu",
+                        "member": "LayoutUpdated"})
+        watches.append({**watches[-1], "member": "ItemsPropertiesUpdated"})
+        kept = []
+        for item in items:
+            # Extractors number from scratch; ids must be unique here.
+            _renumber(builder, [item], "tray")
+            if item["type"] == "separator":
+                kept.append(item)
+                continue
+            if not item["label"]:
+                continue
+            words = _label_key(item["label"]).split()
+            if words[0] in ("quit", "exit") and item["type"] == "item" and item["enabled"]:
+                _replace_kill_actions(merger.menubar, item["action"])
+                continue
+            if not merger.has(item["label"]):
+                kept.append(item)
+        kept = _trim_separators(kept)
+        if sum(item["type"] != "separator" for item in kept) > _TRAY_INLINE_MAX:
+            kept = [{"id": builder.nid("tray"), "label": "Tray Menu", "type": "menu", "enabled": True, "icon": "",
+                     "checkState": "none", "shortcut": "", "action": None, "items": kept}]
+        merger.add("app", kept)
+    return watches
+
+
+def _renumber(builder, items, prefix):
+    for item in items:
+        item["id"] = builder.nid(prefix)
+        _renumber(builder, item.get("items") or [], prefix)
+
+
+# --- Media players ---------------------------------------------------------
+
+_MPRIS_PATH = "/org/mpris/MediaPlayer2"
+_MPRIS_PLAYER = "org.mpris.MediaPlayer2.Player"
+# Properties shown in the menu; others (Metadata, Volume) change constantly.
+_MPRIS_SHOWN = {"PlaybackStatus", "Shuffle", "LoopStatus", "CanGoNext", "CanGoPrevious", "CanPlay", "CanPause"}
+
+
+def add_playback(builder, merger):
+    """A Playback menu for an app that is an MPRIS player; D-Bus watches."""
+    GLib = _gio_import()[1]
+    try:
+        names = [n for n in _bus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                      "ListNames")[0] if n.startswith("org.mpris.MediaPlayer2.")]
+    except Exception:  # noqa: BLE001
+        return []
+    name = next((n for n in names if _same_app(builder.pid, _bus_name_pid(n))), None)
+    if not name:
+        return []
+    watch = [{"name": name, "path": _MPRIS_PATH, "interface": "org.freedesktop.DBus.Properties",
+              "member": "PropertiesChanged"}]
+    try:
+        props = _bus_call(name, _MPRIS_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+                          GLib.Variant("(s)", (_MPRIS_PLAYER,)))[0]
+    except Exception as exc:  # noqa: BLE001
+        log(f"mpris {name}: {exc}")
+        return watch
+    if not props.get("CanControl", True):
+        return watch
+    prefix = "playback"
+
+    def action(member, value=None):
+        return {"kind": "mpris", "bus": name, "member": member, "value": value}
+
+    playing = props.get("PlaybackStatus") == "Playing"
+    items = [
+        builder.item(prefix, "Pause" if playing else "Play", action("PlayPause"),
+                     enabled=bool(props.get("CanPause" if playing else "CanPlay", True))),
+        builder.item(prefix, "Next", action("Next"), enabled=bool(props.get("CanGoNext", True))),
+        builder.item(prefix, "Previous", action("Previous"), enabled=bool(props.get("CanGoPrevious", True))),
+        builder.separator(prefix),
+    ]
+    if isinstance(props.get("Shuffle"), bool):
+        items.append(builder.item(prefix, "Shuffle", action("Shuffle", not props["Shuffle"]),
+                                  check="check" if props["Shuffle"] else "none"))
+    if props.get("LoopStatus") in ("None", "Track", "Playlist"):
+        items.append({
+            "id": builder.nid(prefix), "label": "Repeat", "type": "menu", "enabled": True, "icon": "",
+            "checkState": "none", "shortcut": "", "action": None,
+            "items": [builder.item(prefix, label, action("LoopStatus", value),
+                                   check="radio" if props["LoopStatus"] == value else "none")
+                      for label, value in (("Off", "None"), ("All", "Playlist"), ("One", "Track"))]})
+    merger.add("playback", [i for i in items if i["type"] == "separator" or not merger.has(i["label"])], first=True)
+    return watch
+
+
+def _execute_mpris(action):
+    GLib = _gio_import()[1]
+    try:
+        value = action.get("value")
+        if value is None:
+            _bus_call(action["bus"], _MPRIS_PATH, _MPRIS_PLAYER, action["member"], timeout=3000)
+        else:
+            variant = GLib.Variant("b" if isinstance(value, bool) else "s", value)
+            _bus_call(action["bus"], _MPRIS_PATH, "org.freedesktop.DBus.Properties", "Set",
+                      GLib.Variant("(ssv)", (_MPRIS_PLAYER, action["member"], variant)), timeout=3000)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"mpris failed: {exc}")
+        return False
+
+
+# --- Command buttons -------------------------------------------------------
+#
+# Apps without a menu still have buttons, and the accessibility tree has their
+# names and can press them. The tree does not tell a command from content,
+# though: folders, songs and chats are "buttons" too. So a button is taken only
+# on positive evidence that it is a command:
+#   - its name is a known command name (below), or
+#   - the app declares a keyboard shortcut for it, or
+#   - it sits in a native toolbar.
+# That also keeps private names (chats, files) out of the bar.
+
+_PLACES = r"(left |right |side ?|navigation |chat |file )?(bar|sidebar|side panel|panel|pane|toolbar|status bar|list|outline|preview|minimap|terminal|queue|lyrics|menu bar)"
+_THINGS = r"(file|document|window|tab|folder|note|project|chat|message|conversation|playlist|sheet|presentation|drawing|canvas|image|base)s?"
+_COMMAND_NAMES = tuple((route, re.compile(pattern, re.IGNORECASE)) for route, pattern in (
+    ("app", r"(open |app |show )?(settings|preferences|options|about( [\w .-]{1,30})?|keyboard shortcuts)"),
+    ("help", r"help|documentation|what'?s new|report (a |an )?(bug|issue|problem)"),
+    ("file", rf"new|(create )?(a )?new {_THINGS}|open|open (recent |a )?{_THINGS}|save|save (as|all|a copy)"
+             r"|import|export|export as|print|print preview|page setup|properties|recover|recent files"),
+    ("edit", r"undo|redo|cut|copy|paste|select (all|none)|deselect( all)?|find|find (next|previous)"
+             r"|find and replace|search|filter"),
+    ("view", r"reset zoom|zoom (in|out)|actual size|((enter|exit|toggle) )?full ?screen|refresh|reload"
+             rf"|(show|hide|toggle|expand|collapse) {_PLACES}|(list|grid|icon|column|compact|gallery) view"
+             r"|(show|view) as (a )?(list|grid|icons|columns|gallery)|sort(ed)? by [a-z ]{1,20}"),
+    ("go", r"((go|navigate) )?(back|forward|home)|go up|today|go to (file|line|page|date)|(open )?(command palette|quick switcher)|(next|previous) (page|chapter|tab|day|week|month)"),
+))
+_NOT_COMMANDS = re.compile(r"(minimi[sz]e|maximi[sz]e|restore|close|cancel|ok|yes|no|apply|dismiss|done|menu|main menu"
+                           r"|more|more options|[\W\d_]+)", re.IGNORECASE)
+_BUTTON_ROLES = {"ATSPI_ROLE_PUSH_BUTTON", "ATSPI_ROLE_BUTTON", "ATSPI_ROLE_TOGGLE_BUTTON"}
+# Content: searched last, and only for buttons with a declared shortcut.
+_CONTENT_ROLES = {
+    "ATSPI_ROLE_LIST_ITEM", "ATSPI_ROLE_TREE_ITEM", "ATSPI_ROLE_TABLE", "ATSPI_ROLE_TREE", "ATSPI_ROLE_TREE_TABLE",
+    "ATSPI_ROLE_ARTICLE",
+}
+_OPAQUE_ROLES = {
+    "ATSPI_ROLE_TERMINAL", "ATSPI_ROLE_TEXT", "ATSPI_ROLE_ENTRY", "ATSPI_ROLE_DOCUMENT_TEXT",
+    "ATSPI_ROLE_COMBO_BOX", "ATSPI_ROLE_MENU", "ATSPI_ROLE_MENU_BAR", "ATSPI_ROLE_SCROLL_BAR",
+    "ATSPI_ROLE_DIALOG", "ATSPI_ROLE_ALERT",
+}
+_WEB_ROLES = {"ATSPI_ROLE_DOCUMENT_WEB", "ATSPI_ROLE_DOCUMENT_FRAME"}
+_BROWSER_CLASS = re.compile(
+    r"^((google-)?chrome|chromium|brave|msedge|microsoft-edge|vivaldi|opera|firefox|librewolf|zen|floorp|waterfox)\b",
+    re.IGNORECASE)
+_MENU_MAX = 25
+_scan_cache = {}  # pid -> {"at", "cost", "buttons"}
+
+
+def _is_browser(builder):
+    return bool(builder.tags & {"chromium-based-browser", "firefox-based-browser"}
+                or _BROWSER_CLASS.match(builder.app_id))
+
+
+def _has_web_ui(pid):
+    """Whether the process is an Electron or CEF app, whose window is a page."""
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    if b".asar" in command or os.path.basename(exe).startswith("electron"):
+        return True
+    folder = Path(f"/proc/{pid}/root{os.path.dirname(exe)}")
+    try:
+        return (folder / "libcef.so").exists() or any((folder / "resources").glob("*.asar"))
+    except OSError:
+        return False
+
+
+def _declared_shortcut(text, binding="", attribute=""):
+    """The shortcut an app declares for a button, in display form, or ''."""
+    # AT-SPI bindings are "mnemonic;sequence;accelerator".
+    candidates = [attribute.split(" ")[0] if attribute else "", (binding or "").split(";")[-1]]
+    match = re.search(r"shortcut keys?:[\s-]*([^\n]+)", text, re.IGNORECASE)
+    if match:
+        candidates.append(match.group(1))
+    match = re.search(r"[(\[]((?:(?:Ctrl|Control|Alt|Shift|Super)\+)+[^\s)\]]+|F\d{1,2})[)\]]\s*$", text, re.IGNORECASE)
+    if match:
+        candidates.append(match.group(1))
+    for candidate in candidates:
+        shortcut = normalize_shortcut(candidate.strip())
+        # Alt+letter is the access key every dialog button has, not evidence.
+        if shortcut and not re.fullmatch(r"Alt\+\w", shortcut):
+            return shortcut
+    return ""
+
+
+def classify_button(name, description="", binding="", attribute="", toolbar=False, content=False):
+    """(menu, label, shortcut) for a button that is a command, or None."""
+    text = (name or "").strip() or (description or "").strip()
+    label = re.sub(r"\s*[(\[](?:(?:Ctrl|Control|Alt|Shift|Super)\+.*|F\d{1,2})[)\]]$", "", text.split("\n")[0]).strip()
+    shortcut = _declared_shortcut(text if "\n" in text or not description else f"{text}\n{description}",
+                                  binding, attribute)
+    plain = re.sub(r"[.…:\s]+$", "", label)
+    if not plain or len(plain) > 40 or _NOT_COMMANDS.fullmatch(plain):
+        return None
+    route = next((r for r, pattern in _COMMAND_NAMES if pattern.fullmatch(plain)), None)
+    if content and not shortcut:
+        return None
+    if route is None and (shortcut or toolbar) and len(plain) <= 30:
+        route = "tools"
+    return (route, label, shortcut) if route else None
+
+
+def scan_buttons(pid, web=False, budget=None, seconds=None):
+    """Command buttons the app shows now: dicts with route, label, shortcut,
+    enabled, check and the accessible itself."""
+    Atspi = _atspi_import()
+    budget = budget or (2500 if web else 800)
+    deadline = time.monotonic() + (seconds or (0.8 if web else 0.5))
+    main, later = collections.deque(), collections.deque()
+    desktop = Atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        try:
+            app = desktop.get_child_at_index(i)
+            if app is not None and _same_app(pid, app.get_process_id()):
+                main.append((app, False, False, False))
+        except Exception:  # noqa: BLE001
+            continue
+    found = {}
+    while (main or later) and budget > 0 and time.monotonic() < deadline:
+        acc, toolbar, content, in_web = (main or later).popleft()
+        budget -= 1
+        try:
+            role = AtspiMenuExtractor._role(acc)
+            if role in _OPAQUE_ROLES:
+                continue
+            if role in _WEB_ROLES:
+                if not web:
+                    continue
+                in_web = True
+            if role in _BUTTON_ROLES:
+                states = acc.get_state_set()
+                if not states.contains(Atspi.StateType.SHOWING):
+                    continue
+                actions = acc.get_n_actions()
+                attributes = (acc.get_attributes() or {}) if in_web else {}
+                entry = classify_button(
+                    acc.get_name(), acc.get_description(), acc.get_key_binding(0) if actions > 0 else "",
+                    attributes.get("keyshortcuts", ""), toolbar and not in_web, content)
+                if entry:
+                    route, label, shortcut = entry
+                    pressed = states.contains(Atspi.StateType.CHECKED) or states.contains(Atspi.StateType.PRESSED)
+                    found.setdefault(_label_key(label), []).append({
+                        "route": route, "label": label, "shortcut": shortcut, "acc": acc,
+                        "enabled": actions > 0 and states.contains(Atspi.StateType.SENSITIVE),
+                        "check": "check" if pressed else "none"})
+                    continue
+                # Some toolkits wrap real buttons in a button; look inside.
+            if web and not in_web and role in ("ATSPI_ROLE_FRAME", "ATSPI_ROLE_WINDOW"):
+                acc.get_attributes()  # what makes Chromium build the page's tree
+            toolbar = toolbar or role == "ATSPI_ROLE_TOOL_BAR"
+            content = content or role in _CONTENT_ROLES
+            for i in range(min(acc.get_child_count(), 100)):
+                child = acc.get_child_at_index(i)
+                if child is not None:
+                    (later if content else main).append((child, toolbar, content, in_web))
+        except Exception:  # noqa: BLE001
+            continue
+    # A name that repeats ("Share" under every post) belongs to content, and
+    # could press the wrong one; unless all are one command with one shortcut.
+    return [same[0] for same in found.values()
+            if len(same) == 1 or (same[0]["shortcut"] and len({b["shortcut"] for b in same}) == 1)]
+
+
+def add_command_buttons(builder, merger):
+    """Offer the window's command buttons; sets builder.rescan_at."""
+    pid = builder.pid
+    if not pid or _is_browser(builder):
+        return
+    now = time.monotonic()
+    cached = _scan_cache.get(pid)
+    # Trees can be large and change often, so spend at most a tenth of the
+    # time scanning; a scan that is skipped is made up for later.
+    wait = max(2.0, cached["cost"] * 10) if cached else 0.0
+    if cached and now - cached["at"] < wait:
+        builder.rescan_at = cached["at"] + wait
+        buttons = cached["buttons"]
+    else:
+        try:
+            buttons = scan_buttons(pid, _has_web_ui(pid))
+        except Exception as exc:  # noqa: BLE001
+            log(f"button scan failed: {exc}")
+            buttons = []
+        if cached is None:
+            # An app that just started joins the accessibility bus late, and
+            # Electron only builds its tree once something has read it.
+            builder.rescan_at = now + 3.0
+        for button in buttons:
+            button.pop("acc", None)
+        end = time.monotonic()
+        _scan_cache.pop(pid, None)
+        _scan_cache[pid] = {"at": end, "cost": end - now, "buttons": buttons}
+        while len(_scan_cache) > 32:
+            _scan_cache.pop(next(iter(_scan_cache)))
+    routes = {}
+    for button in buttons:
+        if merger.has(button["label"], button["shortcut"]):
+            continue
+        items = routes.setdefault(button["route"], [])
+        if len(items) < _MENU_MAX:
+            items.append(builder.item(button["route"], button["label"],
+                                      {"kind": "atspi-button", "pid": pid, "name": button["label"]},
+                                      enabled=button["enabled"], check=button["check"], shortcut=button["shortcut"]))
+    for route, items in routes.items():
+        if route == "app":
+            items.sort(key=lambda item: "about" in item["label"].lower())
+        merger.add(route, items, first=route == "help")
+
+
+def _execute_atspi_button(action):
+    """Press a button found by scan_buttons(), looked up afresh by name."""
+    try:
+        pid = action.get("pid") or 0
+        for button in scan_buttons(pid, _has_web_ui(pid), seconds=2.0):
+            if button["label"] == action.get("name") and button["enabled"]:
+                return bool(button["acc"].do_action(0))
+        log(f"atspi-button: '{action.get('name')}' is not on screen")
+    except Exception as exc:  # noqa: BLE001
+        log(f"atspi-button failed: {exc}")
+    return False
+
+
 def normalize_menus(menubar):
     """Collapse redundant separators in an extracted menu tree.
 
@@ -2466,6 +3443,8 @@ class SnapshotBuilder:
         self.app_exec = clean_exec((self.desktop or {}).get("exec") or "")
         self.tags = window_tags(win)
         self.profile = match_app_profile(win) if self.app_id else None
+        self.search_buttons = False  # set when the app turned out to have no menu
+        self.rescan_at = 0.0  # when to look for its buttons again
 
     def nid(self, prefix):
         self.counter += 1
@@ -2872,12 +3851,27 @@ class SnapshotBuilder:
 
         base["source"] = "desktop-fallback"
         base["menubar"] = self.fallback_menubar()
+        if not check_negative_cache(self.pid, "gnome-resources"):
+            dbus = add_gnome_menus(self, base["menubar"])
+            if dbus:
+                clear_negative_cache(self.pid, "gnome-resources")
+                base.update({"source": "gnome-resources", "dbus": dbus})
+            else:
+                mark_negative_cache(self.pid, "gnome-resources")
+        self.search_buttons = True
         return base
 
     def build(self):
         snapshot = self._build()
-        if snapshot.get("source") == "desktop-fallback" and self.profile:
+        if snapshot.get("source") in ("desktop-fallback", "gnome-resources") and self.profile:
             snapshot["profile"] = self.profile["name"]
+        if self.pid and snapshot.get("source") in ("desktop-fallback", "gnome-resources"):
+            merger = MenuMerger(self, snapshot["menubar"])
+            watches = add_tray_menu(self, merger) + add_playback(self, merger)
+            if self.search_buttons and load_menu_config()["commandButtons"]:
+                add_command_buttons(self, merger)
+            if watches:
+                snapshot["watch"] = watches
         ensure_app_separator(snapshot.get("menubar"), self)
         ensure_shortcut_fields(snapshot.get("menubar"))
         return snapshot
@@ -3074,10 +4068,16 @@ def execute_action(action):
         return _execute_keys_action(action)
     if kind == "gtk-action":
         return _execute_gtk_action(action)
+    if kind == "gtk-group-action":
+        return _execute_gtk_group_action(action)
     if kind == "dbusmenu-event":
         return _execute_dbusmenu_event(action)
     if kind == "atspi":
         return _execute_atspi_action(action)
+    if kind == "mpris":
+        return _execute_mpris(action)
+    if kind == "atspi-button":
+        return _execute_atspi_button(action)
     if kind == "atspi-harvest":
         return _execute_harvest_action(action)
     log(f"unknown action kind: {kind}")
@@ -3401,12 +4401,40 @@ def _execute_gtk_action(action):
         return False
 
 
+def _execute_gtk_group_action(action):
+    """Fire an app.* or win.* action on the object that exports it."""
+    Gio, GLib = _gio_import()
+    try:
+        params = []
+        target = action.get("target")
+        if target:
+            params.append(GLib.Variant.new_from_bytes(
+                GLib.VariantType.new(target["type"]),
+                GLib.Bytes.new(base64.b64decode(target["data"])),
+                False,
+            ))
+        _bus().call_sync(
+            action.get("bus"),
+            action.get("path"),
+            "org.gtk.Actions",
+            "Activate",
+            GLib.Variant("(sava{sv})", (action.get("action", ""), params, {})),
+            None,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            5000,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"gtk-group-action failed: {exc}")
+        return False
+
+
 def _execute_dbusmenu_event(action):
     """Fire a DBusMenu item via Event(id, 'clicked', data, timestamp)."""
     Gio, GLib = _gio_import()
     try:
         conn = _bus()
-        reply = conn.call_sync(
+        conn.call_sync(
             action.get("bus"),
             action.get("path"),
             "com.canonical.dbusmenu",
@@ -3416,9 +4444,8 @@ def _execute_dbusmenu_event(action):
             Gio.DBusCallFlags.NONE,
             5000,
         )
-        handled = reply.unpack()[0]
-        log(f"dbusmenu Event({action.get('id')}, clicked) handled={handled}")
-        return bool(handled)
+        log(f"dbusmenu Event({action.get('id')}, clicked)")
+        return True
     except Exception as exc:  # noqa: BLE001
         log(f"dbusmenu-event failed: {exc}")
         return False
@@ -3535,11 +4562,14 @@ class MenuChangeWatcher:
     """
 
     def __init__(self):
-        self.subscription = 0
-        self.conn = None
+        self.subscriptions = []
         self.on_change = None
 
     def _signal_cb(self, conn, sender, obj_path, iface, signal, params, user_data):
+        if signal == "PropertiesChanged":
+            _, changed, invalidated = params.unpack()
+            if not _MPRIS_SHOWN & (set(changed) | set(invalidated)):
+                return
         log(f"menu change signal: {signal}")
         cb = self.on_change
         if cb:
@@ -3550,46 +4580,47 @@ class MenuChangeWatcher:
         source = snapshot.get("source")
         dbus = snapshot.get("dbus") or {}
         name = dbus.get("name")
-        if source == "org.gtk.Menus" and name:
-            path = str(dbus.get("app") or "").rstrip("/") + "/menus/menubar"
-            interface, member = "org.gtk.Menus", "Changed"
-        elif source == "dbusmenu" and name:
-            path = str(dbus.get("path") or "")
-            interface, member = "com.canonical.dbusmenu", "LayoutUpdated"
-        else:
-            return
-        if not path:
-            return
-        Gio, _ = _gio_import()
-        self.conn = _bus()
         self.on_change = on_change
+        for extra in snapshot.get("watch") or []:
+            self._subscribe(extra["name"], extra["interface"], extra["member"], extra["path"])
+        if source == "org.gtk.Menus" and name:
+            self._subscribe(name, "org.gtk.Menus", "Changed",
+                            str(dbus.get("app") or "").rstrip("/") + "/menus/menubar")
+        elif source == "dbusmenu" and name and dbus.get("path"):
+            self._subscribe(name, "com.canonical.dbusmenu", "LayoutUpdated", str(dbus["path"]))
+        elif source == "gnome-resources" and name:
+            # Any of the app's action groups: the app object and its windows.
+            self._subscribe(name, "org.gtk.Actions", "Changed", None)
+
+    def _subscribe(self, name, interface, member, path):
+        Gio, _ = _gio_import()
         try:
-            self.subscription = self.conn.signal_subscribe(
-                name,
-                interface,
-                member,
-                path,
-                None,
-                Gio.DBusSignalFlags.NONE,
-                self._signal_cb,
-                None,
-            )
+            self.subscriptions.append(_bus().signal_subscribe(
+                name, interface, member, path, None, Gio.DBusSignalFlags.NONE, self._signal_cb, None))
             log(f"watching {interface}.{member} on {name} {path}")
         except Exception as exc:  # noqa: BLE001
             log(f"signal subscribe failed: {exc}")
-            self.subscription = 0
-            self.conn = None
-            self.on_change = None
 
     def clear(self):
-        if self.subscription and self.conn is not None:
+        for subscription in self.subscriptions:
             try:
-                self.conn.signal_unsubscribe(self.subscription)
+                _bus().signal_unsubscribe(subscription)
             except Exception:  # noqa: BLE001
                 pass
-        self.subscription = 0
-        self.conn = None
+        self.subscriptions = []
         self.on_change = None
+
+
+def watch_new_services(on_change):
+    """Call `on_change` when a tray icon or media player comes or goes."""
+    Gio, _ = _gio_import()
+    callback = lambda *args: on_change()  # noqa: E731
+    _bus().signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                            "/org/freedesktop/DBus", "org.mpris.MediaPlayer2",
+                            Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, callback, None)
+    for member in ("StatusNotifierItemRegistered", "StatusNotifierItemUnregistered"):
+        _bus().signal_subscribe(_SNI_WATCHER, _SNI_WATCHER, member, "/StatusNotifierWatcher", None,
+                                Gio.DBusSignalFlags.NONE, callback, None)
 
 
 class AtspiChangeWatcher:
@@ -3624,9 +4655,19 @@ class AtspiChangeWatcher:
 
     def __init__(self):
         self.listener = None
-        self.pid = 0
+        self._pid = 0
+        self._related = {}  # event source pid -> whether it is the focused app
         self.due_at = 0.0
         self.first_at = 0.0
+
+    @property
+    def pid(self):
+        return self._pid
+
+    @pid.setter
+    def pid(self, value):
+        self._pid = value
+        self._related = {}
 
     @staticmethod
     def _source_pid(acc, depth=0):
@@ -3652,7 +4693,11 @@ class AtspiChangeWatcher:
             pid = self._source_pid(event.source)
         except Exception:  # noqa: BLE001
             return
-        if pid != self.pid:
+        if pid not in self._related:
+            if len(self._related) > 256:
+                self._related.clear()
+            self._related[pid] = _same_app(self.pid, pid)
+        if not self._related[pid]:
             return
         now = time.monotonic()
         if not self.first_at:
@@ -3731,11 +4776,14 @@ def run_daemon():
     enable_atspi()
     force_a11y_enabled()
     atspi_watcher.start()
+    watch_new_services(lambda: refresh_on_menu_change())
     last_a11y_check = time.monotonic()
     last_poll = time.monotonic()
+    rescan_at = 0.0
+    last_forced = 0.0
 
     def refresh_for(window, force=False):
-        nonlocal snapshot, item_map, refresh_pending, refresh_forced, last_signature
+        nonlocal snapshot, item_map, refresh_pending, refresh_forced, last_signature, rescan_at
         refresh_pending = False
         refresh_forced = False
         atspi_watcher.pid = window.get("pid") or 0
@@ -3746,12 +4794,14 @@ def run_daemon():
             # it on the fallback for another minute.
             pid = window.get("pid") or 0
             if pid:
-                for source in ("org.gtk.Menus", "dbusmenu", "at-spi"):
+                for source in ("org.gtk.Menus", "dbusmenu", "at-spi", "gnome-resources"):
                     clear_negative_cache(pid, source)
         # A window that comes back into focus may have rebuilt its title bar
         # (project opened, panel toggled), so its harvested menu is stale.
         _HARVEST_CACHE.pop(_harvest_cache_key(window.get("pid"), window.get("title")), None)
-        candidate = SnapshotBuilder(window).build()
+        builder = SnapshotBuilder(window)
+        candidate = builder.build()
+        rescan_at = builder.rescan_at
         signature = snapshot_signature(candidate)
         digest = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:8]
         if signature == last_signature:
@@ -3772,7 +4822,9 @@ def run_daemon():
         refresh_forced = force
 
     def refresh_on_menu_change():
-        request_refresh(force=True)
+        # An action that got enabled or toggled does not mean the app grew a
+        # menubar, so don't repeat the other extraction attempts for it.
+        request_refresh(force=snapshot.get("source") in ("org.gtk.Menus", "dbusmenu"))
 
     while True:
         focus_changed = False
@@ -3789,7 +4841,12 @@ def run_daemon():
         # Qt/GTK4/Electron menus have no D-Bus change signal: their edits show
         # up as AT-SPI events, debounced by the watcher before landing here.
         if atspi_watcher.poll(now):
-            request_refresh(force=True)
+            # An app without a menubar may still grow one, but its window
+            # changes all the time; only repeat the whole search now and then.
+            force = snapshot.get("source") not in ("desktop-fallback", "gnome-resources") or now - last_forced > 30
+            if force:
+                last_forced = now
+            request_refresh(force=force)
 
         # Optional catch-all for apps that emit no usable change signal at
         # all. 0 (the default) keeps refresh purely event-driven.
@@ -3797,6 +4854,11 @@ def run_daemon():
         if poll_interval and now - last_poll >= poll_interval:
             last_poll = now
             request_refresh(force=True)
+
+        # Look for an app's buttons again (see add_command_buttons).
+        if rescan_at and now >= rescan_at:
+            rescan_at = 0.0
+            request_refresh()
 
         if refresh_pending:
             # The menu changed in the app the bar shows, which is not always

@@ -132,6 +132,7 @@ The daemon walks a cascade for the focused window and uses the first hit:
 | `dbusmenu`      | `com.canonical.dbusmenu` (KDE/Electron apps, and Qt apps when the registrar is opted in) |
 | `at-spi`        | the accessibility tree (Qt, GTK4, Electron)      |
 | `harvest`       | title-bar popovers, opened to be read (opt-in)   |
+| `gnome-resources` | GTK4/GNOME apps' bundled menus, merged into the fallback |
 | `desktop-fallback` | `.desktop` actions + window operations        |
 
 `desktop-fallback` is the generic App/File/Edit/View/Window/Help menu. Seeing
@@ -142,10 +143,61 @@ submenus. Some apps export a flat menu at `/MenuBar` — OBS publishes its tray
 menu there — and rendering that as a menubar would show `Hide`, `Start
 Streaming` and `Exit` as if they were File and Edit.
 
+## GNOME menus
+
+GTK4 and libadwaita apps don't export their menus, but they ship them in their
+own resources and still export their actions over D-Bus. The daemon reads the
+menus from the running app's executable and `.gresource` files (flatpaks
+included) and merges them into the fallback menu, or into the app's profile if
+it has one:
+
+- Items of the app's main (☰) menu are spread over the app, **File**, **Edit**,
+  **View** and **Help** menus. Other menus, such as **Drive** and **Volume** in
+  Disks, get their own entry. Context menus are left out.
+- Only items that can be triggered are shown: those with an exported `app.*` or
+  `win.*` action, and those of private actions (`doc.*`, …) for which the app
+  declares a keyboard shortcut.
+- **Quit** asks the app to quit instead of killing it, when it exports `quit`.
+- Enabled states and checkmarks follow the app live.
+
+Limits: menus an app builds in code are not found; `win.*` items are left out
+while the app has more than one window, because nothing tells which D-Bus
+window object is which Hyprland window; and flatpak menus may stay in English.
+
+## Generic additions
+
+An app that ends up with the fallback menu, with or without a profile or GNOME
+menus, also gets whatever these sources find. They know nothing about specific
+apps, and only add items the menu doesn't have yet.
+
+| source | adds | where |
+| ------ | ---- | ----- |
+| tray icon (StatusNotifierItem) | the app's tray menu; its Quit replaces the fallback's, which kills the process | app menu, as a **Tray Menu** submenu when longer than 8 items |
+| media player (MPRIS) | Play/Pause, Next, Previous, Shuffle, Repeat | **Playback** |
+| buttons in the window (AT-SPI) | Settings, About, New, Save, Back, Zoom, … | the matching menu, or **Tools** |
+
+The accessibility tree can't tell a command from content: folders, songs and
+chats are buttons too. A button is therefore only used when it has a well-known
+(English) command name, declares a keyboard shortcut, or sits in a native
+toolbar, and not when its name occurs more than once. Choosing the item presses
+the button, so it works only while the button is on screen.
+
+Electron apps are searched as well, browsers are not. An Electron app builds its
+accessibility tree once something reads it, which costs it a little extra work.
+To turn the button search off:
+
+```json
+// ~/.config/omarchy/global-menu.json
+{ "commandButtons": false }
+```
+
+Apps that expose nothing on any of these, such as Spotify's window, need a
+profile for the rest.
+
 ## App profiles
 
-Apps that export no menu — browsers, web apps, terminals, GTK4 and Electron
-apps — would otherwise all get the same generic `desktop-fallback` menu. An
+Apps that export no menu — browsers, web apps, terminals, Electron apps and
+some GTK4 apps — would otherwise all get the same generic `desktop-fallback` menu. An
 *app profile* gives such an app its own menus. Most items send one of the app's
 keyboard shortcuts to the window the menu belongs to, so **History › Back** in
 Chrome sends `Alt+Left` to that Chrome window. This works even though the bar
@@ -161,7 +213,7 @@ Built-in profiles live in `apps/`:
 | `30-foot.json` | foot (and the Omarchy agent window) | Copy/Paste, scrollback search, URL mode, zoom, Shell |
 | `35-kitty.json`, `35-alacritty.json` | kitty, Alacritty | their own copy/paste, search and zoom keys |
 | `39-terminal.json` | any window tagged `terminal` | Copy/Paste, zoom, Shell |
-| `40-papers.json`, `40-pinta.json`, `40-mpv.json`, `40-obsidian.json` | those apps | their main commands |
+| `40-papers.json`, `40-pinta.json`, `40-mpv.json`, `40-obsidian.json`, `40-zapfast.json`, `40-spotify.json` | those apps | their main commands |
 
 Apps with no profile still get a working generic **Edit** menu (Undo, Redo,
 Cut, Copy, Paste, Select All), sent as the usual `Ctrl` shortcuts, or as

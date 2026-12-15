@@ -2,7 +2,8 @@
   "name": "Obsidian",
   "match": {
     "class": [
-      "^obsidian$"
+      "^obsidian$",
+      "^md\\.obsidian\\.Obsidian$"
     ]
   },
   "appMenu": [
