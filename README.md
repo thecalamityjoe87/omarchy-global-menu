@@ -76,6 +76,10 @@ focus changes the cursor caused from all others:
 | no window is left on the workspace                      | at once, to the Desktop menu        |
 | a menu popup closed and focus fell back to a window     | only once the cursor settles in it  |
 
+Clicking the desktop switches to the **Desktop** menu at once, even with windows
+open, when the [Desktop Icons](https://github.com/thecalamityjoe87/omarchy-desktop-icons)
+plugin 1.4.2 or later is running. The menu goes back when a window takes focus.
+
 "Caused by the cursor" means the cursor is inside the newly focused window
 when focus moves. Keyboard focus bindings warp the cursor into the window
 they focus, so with hover focus on, they take the 0.35 s path too.

@@ -99,6 +99,32 @@ class FocusTrackerTests(unittest.TestCase):
         t = hypr.tracker(A)
         self.assertEqual(t.on_focus({}, 0.0), {})
 
+    def test_clicked_desktop_keeps_the_menu_until_it_loses_focus(self):
+        hypr = FakeHypr(A, IN_A, follow_mouse=2)
+        t = hypr.tracker(A)
+        self.assertEqual(t.on_desktop(True, 0.0), {})
+        # A's title changes, and a menu popup opens and closes.
+        self.assertIsNone(t.on_focus(A, 0.1))
+        self.assertIsNone(t.on_focus(SHELL, 0.2))
+        self.assertIsNone(t.on_focus(A, 0.3))
+        self.assertEqual(t.committed, {})
+        self.assertEqual(t.on_desktop(False, 0.4), A)
+
+    def test_another_window_takes_the_menu_from_the_desktop(self):
+        hypr = FakeHypr(A, IN_A, follow_mouse=2)
+        t = hypr.tracker(A)
+        t.on_desktop(True, 0.0)
+        hypr.active = B
+        self.assertEqual(t.on_focus(B, 0.1), B)
+        self.assertIsNone(t.on_desktop(False, 0.2))
+        self.assertIs(t.committed, B)
+
+    def test_desktop_losing_focus_it_never_had_changes_nothing(self):
+        hypr = FakeHypr(B, IN_B)
+        t = hypr.tracker(A)
+        self.assertIsNone(t.on_desktop(False, 0.0))
+        self.assertIs(t.committed, A)
+
     def test_returning_to_the_committed_window_cancels_the_wait(self):
         hypr = FakeHypr(B, IN_B)
         t = hypr.tracker(A)

@@ -397,6 +397,22 @@ class FocusTracker:
         self.inside_since = None
         self.next_check = 0.0
         self.after_shell = False
+        # While the desktop has the focus: the address of the window Hyprland
+        # still reports as active, or "" if there was none. Otherwise None.
+        self.behind_desktop = None
+
+    def on_desktop(self, focused, now):
+        """The Desktop Icons plugin says a click gave the desktop the focus,
+        or that it lost it again. Hyprland itself goes on reporting the last
+        window as active. Returns the window to switch to, or None."""
+        if focused:
+            self.behind_desktop = (self._active() or {}).get("address") or ""
+            self.after_shell = False
+            return self._commit({}) if self.committed.get("address") else None
+        if self.behind_desktop is None:
+            return None
+        self.behind_desktop = None
+        return self.on_focus(self._active(), now, immediate=True)
 
     def _commit(self, window):
         self.committed = window or {}
@@ -414,6 +430,12 @@ class FocusTracker:
             self.candidate = None
             self.inside_since = None
             return None
+        if self.behind_desktop is not None:
+            # Repeated for the window behind the desktop when its title
+            # changes; only another window ends the desktop's focus here.
+            if (window.get("address") or "") in ("", self.behind_desktop):
+                return None
+            self.behind_desktop = None
         after_shell, self.after_shell = self.after_shell, False
         if window_key(window) == window_key(self.committed):
             self.candidate = None
@@ -4867,6 +4889,7 @@ def run_daemon():
 
     while True:
         focus_changed = False
+        desktop_focus = None
 
         # Keep the AT-SPI registration alive: the a11y bus (or the launcher
         # that tracks it) can be restarted under us, and IsEnabled would
@@ -4939,6 +4962,8 @@ def run_daemon():
                     continue
                 if line.startswith("activewindow>>"):
                     focus_changed = True
+                elif line.startswith("custom>>desktop-icons,focus,"):
+                    desktop_focus = line.endswith(",1")
                 elif line.startswith(("openwindow>>", "closewindow>>")):
                     # Focus that follows one of these was not caused by the
                     # cursor crossing a window, so the menu follows it now.
@@ -4953,7 +4978,12 @@ def run_daemon():
             handle_requests(item_map)
 
         target = None
-        if focus_changed:
+        if desktop_focus is not None:
+            # Reads the active window itself, so it covers any focus event
+            # that came in the same batch.
+            target = focus.on_desktop(desktop_focus, time.monotonic())
+            log(f"desktop {'took' if desktop_focus else 'lost'} the focus")
+        elif focus_changed:
             window = active_window()
             if is_shell_window(window):
                 log(f"focus -> shell window, keeping '{snapshot['appName']}' menu")
