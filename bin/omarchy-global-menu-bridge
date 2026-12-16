@@ -171,14 +171,53 @@ def clear_negative_cache(pid, source):
     if pid in _EXTRACTION_CACHE and source in _EXTRACTION_CACHE[pid]:
         del _EXTRACTION_CACHE[pid][source]
 
-DESKTOP_DIRS = [
-    Path.home() / ".local/share/applications",
-    Path.home() / ".local/share/flatpak/exports/share/applications",
-    Path("/usr/local/share/applications"),
-    Path("/usr/share/applications"),
-    Path("/var/lib/flatpak/exports/share/applications"),
-    Path("/var/lib/snapd/desktop/applications"),
-]
+def application_dirs():
+    """Where .desktop files live, most important first: $XDG_DATA_HOME, then
+    $XDG_DATA_DIRS, then the usual places, because a systemd user service may
+    start without the session's XDG_DATA_DIRS."""
+    home = Path.home()
+    data_home = os.environ.get("XDG_DATA_HOME") or ""
+    if not os.path.isabs(data_home):
+        data_home = home / ".local/share"
+    bases = [
+        data_home,
+        # The spec says to ignore relative paths.
+        *(d for d in os.environ.get("XDG_DATA_DIRS", "").split(":") if os.path.isabs(d)),
+        home / ".local/share",
+        home / ".local/share/flatpak/exports/share",
+        "/usr/local/share",
+        "/usr/share",
+        "/var/lib/flatpak/exports/share",
+    ]
+    dirs = [Path(base) / "applications" for base in bases]
+    dirs.append(Path("/var/lib/snapd/desktop/applications"))
+    return list(dict.fromkeys(dirs))
+
+
+DESKTOP_DIRS = application_dirs()
+
+
+def user_dir(key, default):
+    """The user's folder for `key` (DESKTOP, DOCUMENTS, ...) from
+    user-dirs.dirs, or ~/`default` when it is unset or is the home folder
+    itself, which is how xdg-user-dirs marks a folder as disabled."""
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    path = None
+    try:
+        text = (config / "user-dirs.dirs").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    for value in re.findall(rf'^\s*XDG_{key}_DIR="(.*)"\s*$', text, re.MULTILINE):
+        value = re.sub(r"\\(.)", r"\1", value)
+        if value == "$HOME" or value.startswith("$HOME/"):
+            path = home / value[len("$HOME"):].strip("/")
+        elif value.startswith("/"):
+            path = Path(value)
+    if path is None or path == home:
+        return home / default
+    return path
+
 
 DEBUG = False
 
@@ -3719,12 +3758,12 @@ class SnapshotBuilder:
         data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local/share"))
         places = [
             ("Home", home),
-            ("Desktop", home / "Desktop"),
-            ("Documents", home / "Documents"),
-            ("Downloads", home / "Downloads"),
-            ("Pictures", home / "Pictures"),
-            ("Music", home / "Music"),
-            ("Videos", home / "Videos"),
+            ("Desktop", user_dir("DESKTOP", "Desktop")),
+            ("Documents", user_dir("DOCUMENTS", "Documents")),
+            ("Downloads", user_dir("DOWNLOAD", "Downloads")),
+            ("Pictures", user_dir("PICTURES", "Pictures")),
+            ("Music", user_dir("MUSIC", "Music")),
+            ("Videos", user_dir("VIDEOS", "Videos")),
         ]
         items = [self.item(prefix, label, self.desktop_cmd("open", path))
                  for label, path in places if path.is_dir()]

@@ -12,7 +12,12 @@
 #       change a Desktop Icons plugin setting (io.github.linuts.desktop-icons)
 set -u
 
-desktop="$HOME/Desktop"
+# The XDG desktop folder. One set to the home folder means "disabled"; use
+# ~/Desktop then, as the Desktop Icons plugin does.
+desktop=$(xdg-user-dir DESKTOP 2>/dev/null)
+if [[ $desktop != /* || $desktop -ef $HOME ]]; then
+  desktop="$HOME/Desktop"
+fi
 mkdir -p "$desktop"
 
 # "Name", or "Name 2", "Name 3"... when that's taken. Extension kept last.

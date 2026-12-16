@@ -3,7 +3,8 @@
 A macOS-style application menu bar for Omarchy. The bar shows the focused
 window's own menu (File / Edit / View / …) and lets you trigger its items
 with the mouse. With no window focused it shows a **Desktop** menu that works
-like Files open on `~/Desktop`, and the white Omarchy logo opens the Omarchy
+like Files open on your desktop folder (`~/Desktop`, or the one set in
+`~/.config/user-dirs.dirs`), and the white Omarchy logo opens the Omarchy
 menu.
 
 Forked from [primo.global-menu](https://github.com/PrimoGameStudio/primo.global-menu)
